@@ -151,6 +151,27 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
         return false;
       };
 
+      const detectRecordPeriod = (rec: any): 'first-half' | 'terminal' => {
+        const p = String(rec?.examPeriod || '').toLowerCase().trim();
+        if (p === 'first-half' || p === 'midterm' || p === '1st-half') return 'first-half';
+        if (p === 'terminal' || p === 'final') return 'terminal';
+        const t = String(rec?.assessmentTitle || '').toLowerCase();
+        const c = String(rec?.teacherComment || '').toLowerCase();
+        if (
+          t.includes('first half') ||
+          t.includes('1st half') ||
+          t.includes('first-half') ||
+          t.includes('6th') ||
+          t.includes('mid') ||
+          c.includes('first-half') ||
+          c.includes('first half') ||
+          c.includes('1st half')
+        ) {
+          return 'first-half';
+        }
+        return 'terminal';
+      };
+
       // 1. Fetch all scores for this student from server (no restrictive term or session filter so full record is loaded)
       try {
         const idParam = sanitizedId ? `&studentId=${encodeURIComponent(sanitizedId)}` : '';
@@ -167,10 +188,11 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           const serverList = data.scores || data.results || [];
           for (const item of serverList) {
             if (isScoreDeleted(item.id, item.subjectId, item.assessmentType)) continue;
-            const key = `${item.subjectId}_${item.assessmentType}_${item.term}_${item.session}`;
+            const recPeriod = detectRecordPeriod(item);
+            const key = `${item.subjectId}_${item.assessmentType}_${item.term}_${item.session}_${recPeriod}`;
             if (!seenKeys.has(key)) {
               seenKeys.add(key);
-              combined.push(item);
+              combined.push({ ...item, examPeriod: recPeriod });
             }
           }
         }
@@ -191,7 +213,8 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           if (stData && Array.isArray(stData.assessments)) {
             for (const a of stData.assessments) {
               if (isScoreDeleted(a.id, a.subjectId, a.assessmentType)) continue;
-              const key = `${a.subjectId}_${a.assessmentType}_${a.term}_${a.session}`;
+              const recPeriod = detectRecordPeriod(a);
+              const key = `${a.subjectId}_${a.assessmentType}_${a.term}_${a.session}_${recPeriod}`;
               if (!seenKeys.has(key)) {
                 seenKeys.add(key);
                 combined.push({
@@ -211,6 +234,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
                   grade: a.grade,
                   session: a.session,
                   term: a.term,
+                  examPeriod: recPeriod,
                   teacherComment: a.teacherComment,
                   createdAt: a.createdAt,
                 });
@@ -226,11 +250,13 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           const supaAssessments = await fetchStudentAssessmentsFromSupabase(st.id, st.studentId);
           for (const a of supaAssessments) {
             if (isScoreDeleted(a.id, a.subjectId, a.assessmentType)) continue;
-            const key = `${a.subjectId}_${a.assessmentType}_${a.term}_${a.session}`;
+            const recPeriod = detectRecordPeriod(a);
+            const key = `${a.subjectId}_${a.assessmentType}_${a.term}_${a.session}_${recPeriod}`;
             if (!seenKeys.has(key)) {
               seenKeys.add(key);
               combined.push({
                 ...a,
+                examPeriod: recPeriod,
                 studentId: st.studentId,
                 studentDbId: st.id,
                 studentName: `${st.firstName} ${st.surname}`,
@@ -254,13 +280,14 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           );
 
           for (const loc of stScores) {
-            const periodLabel = loc.examPeriod === 'first-half' ? 'First Half Term' : 'Terminal Term';
-            const caLocalId = loc.testId || `loc_ca_${loc.studentId}_${loc.subjectId}_${loc.examPeriod || 'term'}`;
-            const examLocalId = loc.examId || `loc_exam_${loc.studentId}_${loc.subjectId}_${loc.examPeriod || 'term'}`;
+            const locPeriod: 'first-half' | 'terminal' = loc.examPeriod === 'first-half' ? 'first-half' : 'terminal';
+            const periodLabel = locPeriod === 'first-half' ? 'First Half Term' : 'Terminal Term';
+            const caLocalId = loc.testId || `loc_ca_${loc.studentId}_${loc.subjectId}_${locPeriod}`;
+            const examLocalId = loc.examId || `loc_exam_${loc.studentId}_${loc.subjectId}_${locPeriod}`;
 
             // If CA score exists and not in server results and not deleted
             if (loc.testScore !== null && loc.testScore !== undefined && loc.testScore !== '' && !isScoreDeleted(caLocalId, loc.subjectId, 'CA')) {
-              const caKey = `${loc.subjectId}_CA_${loc.term}_${loc.session}`;
+              const caKey = `${loc.subjectId}_CA_${loc.term}_${loc.session}_${locPeriod}`;
               if (!seenKeys.has(caKey)) {
                 seenKeys.add(caKey);
                 combined.push({
@@ -277,11 +304,12 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
                   grade: calculateSubjectGrade((Number(loc.testScore) || 0) + (Number(loc.examScore) || 0)),
                   term: loc.term || term,
                   session: loc.session || session,
+                  examPeriod: locPeriod,
                   teacherComment: JSON.stringify({
                     caScore: loc.testScore,
                     examScore: loc.examScore,
                     totalScore: loc.totalScore,
-                    examPeriod: loc.examPeriod,
+                    examPeriod: locPeriod,
                     userNote: loc.userNote || 'Recorded continuous assessment',
                   }),
                   isLocal: true,
@@ -291,7 +319,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
 
             // If Exam score exists and not in server results and not deleted
             if (loc.examScore !== null && loc.examScore !== undefined && loc.examScore !== '' && !isScoreDeleted(examLocalId, loc.subjectId, 'Examination')) {
-              const examKey = `${loc.subjectId}_Examination_${loc.term}_${loc.session}`;
+              const examKey = `${loc.subjectId}_Examination_${loc.term}_${loc.session}_${locPeriod}`;
               if (!seenKeys.has(examKey)) {
                 seenKeys.add(examKey);
                 combined.push({
@@ -308,11 +336,12 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
                   grade: calculateSubjectGrade((Number(loc.testScore) || 0) + (Number(loc.examScore) || 0)),
                   term: loc.term || term,
                   session: loc.session || session,
+                  examPeriod: locPeriod,
                   teacherComment: JSON.stringify({
                     caScore: loc.testScore,
                     examScore: loc.examScore,
                     totalScore: loc.totalScore,
-                    examPeriod: loc.examPeriod,
+                    examPeriod: locPeriod,
                     userNote: loc.userNote || 'Recorded comprehensive terminal examination',
                   }),
                   isLocal: true,
@@ -505,6 +534,21 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
         return false;
       };
 
+      const isRecordSamePeriod = (title?: string | null, comm?: string | null, targetP?: string): boolean => {
+        const t = String(title || '').toLowerCase();
+        const c = String(comm || '').toLowerCase();
+        const isFH =
+          t.includes('first half') ||
+          t.includes('1st half') ||
+          t.includes('first-half') ||
+          t.includes('6th') ||
+          t.includes('mid') ||
+          c.includes('first-half') ||
+          c.includes('first half') ||
+          c.includes('1st half');
+        return (isFH ? 'first-half' : 'terminal') === (targetP === 'first-half' ? 'first-half' : 'terminal');
+      };
+
       // 1. If CA score was entered, save CA record (maxScore: 40)
       let caSavedOnServer = false;
       if (numCa !== null) {
@@ -533,10 +577,11 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           maxScore: 40,
           session,
           term,
+          examPeriod: effectivePeriod,
           teacherComment: comment,
         }, 'CA');
 
-        // Direct Supabase cloud persistence safeguard
+        // Direct Supabase cloud persistence safeguard (delete only SAME exam period rows)
         try {
           let targetStDbId = matchedStudent.id;
           if (isNaN(Number(targetStDbId)) || Number(targetStDbId) > 2147483647) {
@@ -549,14 +594,24 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           }
 
           if (targetStDbId && !isNaN(Number(targetStDbId))) {
-            await supabase
+            const { data: existingRows } = await supabase
               .from('assessments')
-              .delete()
+              .select('id, assessment_title, teacher_comment')
               .eq('student_id', Number(targetStDbId))
               .eq('subject_id', Number(selectedSubjectId))
               .eq('session', session)
               .ilike('term', `%${term}%`)
               .eq('assessment_type', 'CA');
+
+            if (Array.isArray(existingRows) && existingRows.length > 0) {
+              const samePeriodIds = existingRows
+                .filter((r: any) => isRecordSamePeriod(r.assessment_title, r.teacher_comment, effectivePeriod))
+                .map((r: any) => r.id)
+                .filter(Boolean);
+              if (samePeriodIds.length > 0) {
+                await supabase.from('assessments').delete().in('id', samePeriodIds);
+              }
+            }
 
             await supabase.from('assessments').insert({
               student_id: Number(targetStDbId),
@@ -603,10 +658,11 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           maxScore: 60,
           session,
           term,
+          examPeriod: effectivePeriod,
           teacherComment: comment,
         }, 'Main Examination');
 
-        // Direct Supabase cloud persistence safeguard
+        // Direct Supabase cloud persistence safeguard (delete only SAME exam period rows)
         try {
           let targetStDbId = matchedStudent.id;
           if (isNaN(Number(targetStDbId)) || Number(targetStDbId) > 2147483647) {
@@ -619,14 +675,24 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           }
 
           if (targetStDbId && !isNaN(Number(targetStDbId))) {
-            await supabase
+            const { data: existingRows } = await supabase
               .from('assessments')
-              .delete()
+              .select('id, assessment_title, teacher_comment')
               .eq('student_id', Number(targetStDbId))
               .eq('subject_id', Number(selectedSubjectId))
               .eq('session', session)
               .ilike('term', `%${term}%`)
               .eq('assessment_type', 'Examination');
+
+            if (Array.isArray(existingRows) && existingRows.length > 0) {
+              const samePeriodIds = existingRows
+                .filter((r: any) => isRecordSamePeriod(r.assessment_title, r.teacher_comment, effectivePeriod))
+                .map((r: any) => r.id)
+                .filter(Boolean);
+              if (samePeriodIds.length > 0) {
+                await supabase.from('assessments').delete().in('id', samePeriodIds);
+              }
+            }
 
             await supabase.from('assessments').insert({
               student_id: Number(targetStDbId),
@@ -645,7 +711,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
         } catch (_) {}
       }
 
-      // 3. Immediately sync to local broadsheet cache so it appears on Broadsheet in real time
+      // 3. Immediately sync to local broadsheet cache so it appears on Broadsheet in real time (preserving other examPeriod!)
       try {
         const cached = localStorage.getItem('fis_broadsheet_scores_v2');
         const list = cached ? JSON.parse(cached) : [];
@@ -655,7 +721,8 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
               (String(l.studentId) === String(matchedStudent.id) || (matchedStudent.studentId && String(l.studentNumber).toUpperCase() === String(matchedStudent.studentId).toUpperCase())) &&
               (Number(l.subjectId) === Number(selectedSubjectId) || (l.subjectName && l.subjectName.toLowerCase() === subName.toLowerCase())) &&
               (!l.term || !term || l.term === term) &&
-              (!l.session || !session || l.session === session)
+              (!l.session || !session || l.session === session) &&
+              (l.examPeriod || 'terminal') === effectivePeriod
             )
         );
 
@@ -847,14 +914,16 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
         }
       } catch (_) {}
 
-      // Update broadsheet cache as well
+      // Update broadsheet cache as well (for the matching examPeriod only)
       try {
         const cached = localStorage.getItem('fis_broadsheet_scores_v2');
         const list = cached ? JSON.parse(cached) : [];
+        const editPeriod = editingScoreItem.examPeriod || 'terminal';
         const found = list.find(
           (l: any) =>
             (l.studentId === matchedStudent?.id || l.studentNumber === matchedStudent?.studentId) &&
-            Number(l.subjectId) === Number(editingScoreItem.subjectId)
+            Number(l.subjectId) === Number(editingScoreItem.subjectId) &&
+            (l.examPeriod || 'terminal') === editPeriod
         );
         if (found) {
           if (parsedCaNum !== null) found.testScore = parsedCaNum;
@@ -883,6 +952,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
       const targetSubId = targetItem?.subjectId || selectedSubjectId;
       const targetType = targetItem?.assessmentType;
       const targetTerm = targetItem?.term || term;
+      const targetPeriod = targetItem?.examPeriod || 'terminal';
 
       // Optimistically remove from state immediately
       setExistingScores((prev) => prev.filter((s) => String(s.id) !== String(scoreId)));
@@ -921,7 +991,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
         throw new Error(errorMsg);
       }
 
-      // Clean up local broadsheet cache completely
+      // Clean up local broadsheet cache for the matching examPeriod only
       try {
         const cached = localStorage.getItem('fis_broadsheet_scores_v2');
         if (cached) {
@@ -940,8 +1010,9 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
               (l.subjectName && targetItem?.subjectName && l.subjectName.toLowerCase() === targetItem.subjectName.toLowerCase()) ||
               (l.subjectName && subjectName && l.subjectName.toLowerCase() === subjectName.toLowerCase())
             );
+            const matchesPeriod = (l.examPeriod || 'terminal') === targetPeriod;
 
-            if (matchesStudent && matchesSubject) {
+            if (matchesStudent && matchesSubject && matchesPeriod) {
               if (targetType === 'CA' || (typeof scoreId === 'string' && scoreId.includes('ca'))) {
                 l.testScore = null;
                 l.totalScore = Number(l.examScore || 0);

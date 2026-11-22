@@ -2632,6 +2632,20 @@ export function mapSupabaseAssessmentRow(row: any, fallbackStudent?: { id?: numb
   const surname = st.surname || fallbackStudent?.surname || '';
   const fullName = `${firstName} ${surname}`.trim() || 'Student Scholar';
 
+  const rawTitle = String(row.assessment_title || 'Continuous Assessment');
+  const rawComment = String(row.teacher_comment || '');
+  const tLow = rawTitle.toLowerCase();
+  const cLow = rawComment.toLowerCase();
+  const isFirstHalf =
+    tLow.includes('first half') ||
+    tLow.includes('1st half') ||
+    tLow.includes('first-half') ||
+    tLow.includes('6th') ||
+    tLow.includes('mid') ||
+    cLow.includes('first-half') ||
+    cLow.includes('first half') ||
+    cLow.includes('1st half');
+
   return {
     id: row.id,
     studentDbId: Number(stDbId) || stDbId,
@@ -2642,7 +2656,7 @@ export function mapSupabaseAssessmentRow(row: any, fallbackStudent?: { id?: numb
     subjectId: Number(row.subject_id || sub.id || 0),
     subjectName: sub.name || row.subject_name || 'Subject',
     subjectCode: sub.code || row.subject_code || 'SUB',
-    assessmentTitle: row.assessment_title || 'Continuous Assessment',
+    assessmentTitle: rawTitle,
     assessmentType: row.assessment_type || 'CA',
     score: Number(row.score ?? 0),
     maxScore: Number(row.max_score ?? 100),
@@ -2650,7 +2664,8 @@ export function mapSupabaseAssessmentRow(row: any, fallbackStudent?: { id?: numb
     grade: row.grade || 'C',
     session: row.session || fallbackStudent?.session || '2026/2027',
     term: row.term || 'First Term',
-    teacherComment: row.teacher_comment || '',
+    examPeriod: isFirstHalf ? 'first-half' : 'terminal',
+    teacherComment: rawComment,
     parentName: st.parent_name || '',
     parentPhone: st.parent_phone || '',
     createdAt: row.created_at || new Date().toISOString(),

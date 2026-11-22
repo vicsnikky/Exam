@@ -3022,11 +3022,28 @@ app.post('/api/scores', authenticate, async (req: AuthRequest, res) => {
     const targetTerm = (term || 'First Term').trim();
     const targetSession = (session || resolvedStudent.session || '2026/2027').trim();
 
-    const titleLower = (assessmentTitle || '').toLowerCase();
-    const commentLower = (teacherComment || '').toLowerCase();
-    const isFirstHalf = titleLower.includes('first half') || titleLower.includes('1st half') || titleLower.includes('mid') || commentLower.includes('first-half');
+    const reqPeriod = String(req.body?.examPeriod || '').toLowerCase().trim();
+    const checkIsFirstHalfRecord = (title?: string | null, comm?: string | null, explicitPeriod?: string | null): boolean => {
+      const p = String(explicitPeriod || '').toLowerCase().trim();
+      if (p === 'first-half' || p === 'midterm' || p === '1st-half') return true;
+      if (p === 'terminal' || p === 'final') return false;
+      const t = String(title || '').toLowerCase();
+      const c = String(comm || '').toLowerCase();
+      return (
+        t.includes('first half') ||
+        t.includes('1st half') ||
+        t.includes('first-half') ||
+        t.includes('6th') ||
+        t.includes('mid') ||
+        c.includes('first-half') ||
+        c.includes('first half') ||
+        c.includes('1st half')
+      );
+    };
 
-    // Upsert into assessments table to avoid duplicates and allow updating
+    const isFirstHalf = checkIsFirstHalfRecord(assessmentTitle, teacherComment, reqPeriod);
+
+    // Upsert into assessments table to avoid duplicates within the same exam period while preserving the other period
     const existingAssessments = await db
       .select()
       .from(assessments)
@@ -3042,9 +3059,7 @@ app.post('/api/scores', authenticate, async (req: AuthRequest, res) => {
 
     let matchedExisting: any = null;
     for (const ea of existingAssessments) {
-      const eaTitle = (ea.assessmentTitle || '').toLowerCase();
-      const eaComm = (ea.teacherComment || '').toLowerCase();
-      const eaIsFirstHalf = eaTitle.includes('first half') || eaTitle.includes('1st half') || eaTitle.includes('mid') || eaComm.includes('first-half');
+      const eaIsFirstHalf = checkIsFirstHalfRecord(ea.assessmentTitle, ea.teacherComment);
       if (isFirstHalf === eaIsFirstHalf) {
         matchedExisting = ea;
         break;
@@ -3068,8 +3083,12 @@ app.post('/api/scores', authenticate, async (req: AuthRequest, res) => {
         .returning();
       recordedAssessment = updated;
 
-      // Delete any duplicate rows for the same student, subject, term, and session to prevent multiple ghost copies
-      const extraDuplicates = existingAssessments.filter((ea) => ea.id !== matchedExisting.id);
+      // Only delete duplicate rows that belong to the SAME exam period (never delete the other period's scores!)
+      const extraDuplicates = existingAssessments.filter((ea) => {
+        if (ea.id === matchedExisting.id) return false;
+        const eaIsFirstHalf = checkIsFirstHalfRecord(ea.assessmentTitle, ea.teacherComment);
+        return eaIsFirstHalf === isFirstHalf;
+      });
       for (const dup of extraDuplicates) {
         await db.delete(assessments).where(eq(assessments.id, dup.id)).catch(() => {});
       }
@@ -3092,17 +3111,28 @@ app.post('/api/scores', authenticate, async (req: AuthRequest, res) => {
       recordedAssessment = inserted;
     }
 
-    // Mirror write to Supabase & clean up duplicates in Supabase
+    // Mirror write to Supabase & clean up duplicates for the SAME exam period only
     try {
       if (resolvedStudent.id && targetSubjectId) {
-        await supabase
+        const { data: existingSupaRows } = await supabase
           .from('assessments')
-          .delete()
+          .select('id, assessment_title, teacher_comment')
           .eq('student_id', resolvedStudent.id)
           .eq('subject_id', targetSubjectId)
           .eq('session', targetSession)
           .ilike('term', `%${targetTerm}%`)
           .eq('assessment_type', assessmentType.trim());
+
+        if (Array.isArray(existingSupaRows) && existingSupaRows.length > 0) {
+          const samePeriodIds = existingSupaRows
+            .filter((row: any) => checkIsFirstHalfRecord(row.assessment_title, row.teacher_comment) === isFirstHalf)
+            .map((row: any) => row.id)
+            .filter(Boolean);
+
+          if (samePeriodIds.length > 0) {
+            await supabase.from('assessments').delete().in('id', samePeriodIds);
+          }
+        }
 
         await supabase.from('assessments').insert({
           id: recordedAssessment?.id,
@@ -3283,8 +3313,20 @@ app.get('/api/scores', authenticate, async (req: AuthRequest, res) => {
       const key = `${sId}_${term}_${session}`;
       const cRecord = inMemoryStudentComments[key] || inMemoryStudentComments[sId];
       const lRecord = inMemoryClassTeacherRemarks[key] || inMemoryClassTeacherRemarks[sId];
+      const tLow = String(r.assessmentTitle || '').toLowerCase();
+      const cLow = String(r.teacherComment || '').toLowerCase();
+      const isFH =
+        tLow.includes('first half') ||
+        tLow.includes('1st half') ||
+        tLow.includes('first-half') ||
+        tLow.includes('6th') ||
+        tLow.includes('mid') ||
+        cLow.includes('first-half') ||
+        cLow.includes('first half') ||
+        cLow.includes('1st half');
       return {
         ...r,
+        examPeriod: isFH ? 'first-half' : 'terminal',
         classTeacherComment: cRecord?.classTeacherComment || lRecord?.remark || r.teacherComment || '',
         principalComment: cRecord?.principalComment || '',
         classTeacherName: cRecord?.teacherName || lRecord?.teacherName || 'Class Teacher',

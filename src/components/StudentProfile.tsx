@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { FIS_LOGOS } from '../constants/branding.ts';
 import {
@@ -71,6 +71,7 @@ import {
   isSameClass,
   getExamStageOrder,
   getStageScopeLabel,
+  detectAssessmentExamPeriod,
   computeCumulativeCgpaForStudent,
   getClassCurriculumSubjects,
 } from '../constants/classes.ts';
@@ -183,6 +184,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
   // Report Card Term & Exam Period Selection
   const [selectedPrintTerm, setSelectedPrintTerm] = useState<'First Term' | 'Second Term' | 'Third Term'>('First Term');
   const [selectedExamType, setSelectedExamType] = useState<'terminal' | 'midterm'>('terminal');
+  const hasUserSelectedPeriodRef = useRef<boolean>(false);
   // Assessment Ledger Screen Filter ('all' shows all terms without hiding any subjects)
   const [ledgerTermFilter, setLedgerTermFilter] = useState<'all' | 'First Term' | 'Second Term' | 'Third Term'>('all');
 
@@ -590,13 +592,17 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               if (isScoreDeleted(b.id || b.testId || b.examId, b.subjectId)) return;
               const total = Number(b.totalScore || ((b.testScore || 0) + (b.examScore || 0)));
               const subName = b.subjectName || 'Subject';
-              const title = `${b.examPeriod === 'first-half' ? '1st Half Term' : 'Terminal Term'} Examination`;
+              const bPeriod: 'first-half' | 'terminal' = b.examPeriod === 'first-half' ? 'first-half' : 'terminal';
+              const title = `${bPeriod === 'first-half' ? '1st Half Term' : 'Terminal Term'} Examination`;
               const exists = realAssessments.some(
-                (a) => Number(a.subjectId) === Number(b.subjectId) && a.assessmentTitle.includes(b.examPeriod === 'first-half' ? '1st' : 'Terminal')
+                (a) =>
+                  Number(a.subjectId) === Number(b.subjectId) &&
+                  normalizeProfileTerm(a.term) === normalizeProfileTerm(b.term || 'First Term') &&
+                  detectAssessmentExamPeriod(a) === bPeriod
               );
-              if (!exists && total > 0) {
+              if (!exists && (total > 0 || b.testScore !== undefined || b.examScore !== undefined)) {
                 realAssessments.push({
-                  id: b.id || b.testId || b.examId || `loc_broad_${resolvedStudent!.id}_${b.subjectId}_${idx}`,
+                  id: b.id || b.testId || b.examId || `loc_broad_${resolvedStudent!.id}_${b.subjectId}_${bPeriod}_${idx}`,
                   studentId: resolvedStudent!.studentId,
                   subjectId: b.subjectId,
                   subjectName: subName,
@@ -609,14 +615,15 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   grade: calculateSubjectGrade(total),
                   session: b.session || resolvedStudent!.session || '2026/2027',
                   term: b.term || 'First Term',
+                  examPeriod: bPeriod,
                   teacherComment: JSON.stringify({
                     caScore: b.testScore,
                     examScore: b.examScore,
                     totalScore: b.totalScore,
-                    examPeriod: b.examPeriod,
+                    examPeriod: bPeriod,
                   }),
                   createdAt: new Date().toISOString(),
-                });
+                } as any);
               }
             });
           }
@@ -649,9 +656,9 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       subjectCode: sub.subjectCode || (sub.isEnglish ? 'ENG' : 'ELEC'),
                       weekNumber: sm.weekNumber || 1,
                       rawScore: sub.rawScore,
+                      maxScore: 100,
                       maxRawScore: sub.maxRawScore,
                       score: sScore,
-                      maxScore: 100,
                       percentage: sScore,
                       grade: sub.grade || (sScore >= 75 ? 'A1' : 'C4'),
                       remark: sub.remark || 'Good Progress',
@@ -663,24 +670,25 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           }
         } catch (_) {}
 
-        // Filter out deleted scores and deduplicate to ensure only the latest score per subject and test type is kept
+        // Filter out deleted scores and deduplicate per subject, assessment type, term, session, AND examPeriod
         const dedupMap = new Map<string, any>();
         realAssessments.forEach((a) => {
           if (a.score === null || a.score === undefined || isNaN(Number(a.score))) return;
           if (isScoreDeleted(a.id, a.subjectId, a.assessmentType)) return;
-          const aTitle = (a.assessmentTitle || '').toLowerCase();
-          const aComm = (a.teacherComment || '').toLowerCase();
-          const isFirstHalf = aTitle.includes('first half') || aTitle.includes('1st half') || aTitle.includes('mid') || aComm.includes('first-half');
-          const pKey = isFirstHalf ? 'first-half' : 'terminal';
+          const pKey = detectAssessmentExamPeriod(a);
           const cleanSub = (a.subjectName || '').trim().toLowerCase();
           const normTerm = normalizeProfileTerm(a.term);
           const subKey = `${a.subjectId || cleanSub}_${(a.assessmentType || 'CA').toUpperCase()}_${normTerm}_${a.session || '2026/2027'}_${pKey}`;
           if (!dedupMap.has(subKey)) {
-            dedupMap.set(subKey, a);
+            dedupMap.set(subKey, {
+              ...a,
+              examPeriod: pKey,
+            });
           }
         });
         realAssessments = Array.from(dedupMap.values()).map((a) => ({
           ...a,
+          examPeriod: a.examPeriod || detectAssessmentExamPeriod(a),
           studentDbId: a.studentDbId || resolvedStudent?.id,
           studentId: a.studentId || resolvedStudent?.studentId,
           studentNumber: a.studentNumber || resolvedStudent?.studentId,
@@ -701,61 +709,14 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           setSubjectPerformance(sMap);
         }
 
-        // Auto-synchronize Term and Exam Period from the student's recorded assessments
-        // 1. Check broadsheet cache for the student's most recently recorded score
-        let syncedFromBroadsheet = false;
-        try {
-          const rawBroad = localStorage.getItem('fis_broadsheet_scores_v2');
-          if (rawBroad) {
-            const list = JSON.parse(rawBroad);
-            const myScores = list.filter((b: any) =>
-              String(b.studentId) === String(resolvedStudent!.id) ||
-              (b.studentNumber && b.studentNumber === resolvedStudent!.studentId)
-            );
-            if (myScores.length > 0) {
-              const latestBroad = myScores[myScores.length - 1];
-              if (latestBroad.examPeriod === 'first-half') {
-                setSelectedExamType('midterm');
-                syncedFromBroadsheet = true;
-              } else if (latestBroad.examPeriod === 'terminal') {
-                setSelectedExamType('terminal');
-                syncedFromBroadsheet = true;
-              }
-              if (latestBroad.term && ['First Term', 'Second Term', 'Third Term'].includes(latestBroad.term)) {
-                setSelectedPrintTerm(latestBroad.term);
-              }
-            }
-          }
-        } catch (_) {}
-
-        // 2. Check the most recent assessment in realAssessments (index 0 is newest due to desc created_at)
-        if (!syncedFromBroadsheet && realAssessments.length > 0) {
-          for (const a of realAssessments) {
-            let p: 'midterm' | 'terminal' | null = null;
-            try {
-              if (a.teacherComment && a.teacherComment.trim().startsWith('{')) {
-                const parsed = JSON.parse(a.teacherComment);
-                if (parsed.examPeriod === 'first-half') p = 'midterm';
-                else if (parsed.examPeriod === 'terminal') p = 'terminal';
-              }
-            } catch (_) {}
-
-            if (!p) {
-              const titleLower = (a.assessmentTitle || '').toLowerCase();
-              if (titleLower.includes('first half') || titleLower.includes('first-half') || titleLower.includes('1st half') || titleLower.includes('mid')) {
-                p = 'midterm';
-              } else if (titleLower.includes('terminal')) {
-                p = 'terminal';
-              }
-            }
-
-            if (p) {
-              setSelectedExamType(p);
-              if (a.term && ['First Term', 'Second Term', 'Third Term'].includes(a.term)) {
-                setSelectedPrintTerm(a.term as any);
-              }
-              break;
-            }
+        // Only auto-select Exam Period on initial load if the user hasn't explicitly clicked First Half Score or Terminal Score
+        if (!hasUserSelectedPeriodRef.current && realAssessments.length > 0) {
+          const hasTerminal = realAssessments.some((a) => detectAssessmentExamPeriod(a) === 'terminal');
+          const hasFirstHalf = realAssessments.some((a) => detectAssessmentExamPeriod(a) === 'first-half');
+          if (hasTerminal) {
+            setSelectedExamType('terminal');
+          } else if (hasFirstHalf) {
+            setSelectedExamType('midterm');
           }
         }
 
@@ -889,11 +850,13 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       const selectedSubObj = availableSubjects.find((s) => Number(s.id) === targetSubjectId || String(s.id) === String(targetSubjectId));
       const targetSubjectName = selectedSubObj?.name || editingAssessment.subjectName;
       const targetSubjectCode = selectedSubObj?.code || editingAssessment.subjectCode;
+      const editPeriod = detectAssessmentExamPeriod(editingAssessment);
 
       const updatedPayload = JSON.stringify({
         caScore: parsedCaNum,
         examScore: parsedExamNum,
         totalScore: (parsedCaNum || 0) + (parsedExamNum || 0),
+        examPeriod: editPeriod,
         userNote: editComment,
       });
 
@@ -913,6 +876,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           assessmentTitle: editingAssessment.assessmentTitle,
           session: editingAssessment.session || student?.session || '2026/2027',
           term: editingAssessment.term || selectedPrintTerm,
+          examPeriod: editPeriod,
           score: targetScore,
           maxScore: editingAssessment.maxScore,
           teacherComment: updatedPayload,
@@ -958,7 +922,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
         }
       } catch (_) {}
 
-      // Update local broadsheet cache so the new subject reflects instantly
+      // Update local broadsheet cache strictly for the matching examPeriod
       try {
         const rawBroad = localStorage.getItem('fis_broadsheet_scores_v2');
         if (rawBroad) {
@@ -967,12 +931,14 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
             const matchesId = String(b.id) === String(editingAssessment.id) || String(b.testId) === String(editingAssessment.id) || String(b.examId) === String(editingAssessment.id);
             const matchesStudent = student && (String(b.studentId) === String(student.id) || b.studentNumber === student.studentId);
             const matchesOldSub = Number(b.subjectId) === Number(editingAssessment.subjectId);
-            if (matchesId || (matchesStudent && matchesOldSub)) {
+            const matchesPeriod = (b.examPeriod || 'terminal') === editPeriod;
+            if (matchesId || (matchesStudent && matchesOldSub && matchesPeriod)) {
               return {
                 ...b,
                 subjectId: targetSubjectId,
                 subjectName: targetSubjectName,
                 subjectCode: targetSubjectCode,
+                examPeriod: editPeriod,
                 testScore: isCaItem ? (parsedCaNum ?? b.testScore) : b.testScore,
                 examScore: !isCaItem ? (parsedExamNum ?? b.examScore) : b.examScore,
                 totalScore: (parsedCaNum ?? (Number(b.testScore) || 0)) + (parsedExamNum ?? (Number(b.examScore) || 0)),
@@ -1256,6 +1222,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       const targetSubId = foundAssessment?.subjectId;
       const targetTerm = foundAssessment?.term;
       const targetType = foundAssessment?.assessmentType;
+      const delPeriod = foundAssessment ? detectAssessmentExamPeriod(foundAssessment) : (selectedExamType === 'midterm' ? 'first-half' : 'terminal');
 
       // Optimistically remove from state immediately
       setAssessments((prev) => prev.filter((a) => String(a.id) !== String(scoreId)));
@@ -1269,16 +1236,10 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
         localStorage.setItem('fis_deleted_score_ids_v1', JSON.stringify([...deletedIds]));
       } catch (_) {}
 
-      // Direct deletion from Supabase cloud database
+      // Direct deletion from Supabase cloud database (strictly by primary key ID so opposite exam period is never touched)
       try {
         if (!isNaN(Number(scoreId)) && Number(scoreId) > 0) {
           await supabase.from('assessments').delete().eq('id', Number(scoreId));
-        }
-        if (student?.id && targetSubId) {
-          let sDel = supabase.from('assessments').delete().eq('student_id', Number(student.id)).eq('subject_id', Number(targetSubId));
-          if (targetTerm) sDel = sDel.ilike('term', `%${targetTerm}%`);
-          if (targetType) sDel = sDel.eq('assessment_type', targetType);
-          await sDel;
         }
       } catch (supaDelErr) {
         console.warn('Direct Supabase delete deferred:', supaDelErr);
@@ -1291,6 +1252,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       if (targetSubId) queryParams.set('subjectId', String(targetSubId));
       if (targetTerm) queryParams.set('term', targetTerm);
       if (targetType) queryParams.set('assessmentType', targetType);
+      queryParams.set('examPeriod', delPeriod);
 
       const res = await fetch(`/api/scores/${encodeURIComponent(String(scoreId))}?${queryParams.toString()}`, {
         method: 'DELETE',
@@ -1305,7 +1267,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
         throw new Error(errorMsg);
       }
 
-      // Also clean up local broadsheet cache completely
+      // Also clean up local broadsheet cache strictly for the matching examPeriod
       try {
         const cached = localStorage.getItem('fis_broadsheet_scores_v2');
         if (cached) {
@@ -1316,9 +1278,10 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
 
             const matchesStudent = student && (l.studentId === student.id || String(l.studentId) === String(student.id) || l.studentNumber === student.studentId);
             const matchesSubject = targetSubId && (Number(l.subjectId) === Number(targetSubId) || (l.subjectName && foundAssessment?.subjectName && l.subjectName.toLowerCase() === foundAssessment.subjectName.toLowerCase()));
+            const matchesPeriod = (l.examPeriod || 'terminal') === delPeriod;
 
-            if (matchesStudent && matchesSubject) {
-              return false; // remove completely
+            if (matchesStudent && matchesSubject && matchesPeriod) {
+              return false;
             }
             return true;
           });
@@ -1327,24 +1290,26 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       } catch (_) {}
 
       // Clean up mock scores cache if applicable
-      try {
-        const rawMock = localStorage.getItem('fis_mock_scores_v2');
-        if (rawMock) {
-          const mockList = JSON.parse(rawMock);
-          const updatedMock = mockList.map((m: any) => {
-            const isMatch = student && (String(m.studentId) === String(student.id) || m.studentNumber === student.studentId);
-            if (isMatch && Array.isArray(m.subjects)) {
-              m.subjects = m.subjects.filter((sub: any) => {
-                if (targetSubId && Number(sub.subjectId) === Number(targetSubId)) return false;
-                if (foundAssessment?.subjectName && sub.subjectName && sub.subjectName.toLowerCase() === foundAssessment.subjectName.toLowerCase()) return false;
-                return true;
-              });
-            }
-            return m;
-          });
-          localStorage.setItem('fis_mock_scores_v2', JSON.stringify(updatedMock));
-        }
-      } catch (_) {}
+      if (targetType === 'SS3_MOCK') {
+        try {
+          const rawMock = localStorage.getItem('fis_mock_scores_v2');
+          if (rawMock) {
+            const mockList = JSON.parse(rawMock);
+            const updatedMock = mockList.map((m: any) => {
+              const isMatch = student && (String(m.studentId) === String(student.id) || m.studentNumber === student.studentId);
+              if (isMatch && Array.isArray(m.subjects)) {
+                m.subjects = m.subjects.filter((sub: any) => {
+                  if (targetSubId && Number(sub.subjectId) === Number(targetSubId)) return false;
+                  if (foundAssessment?.subjectName && sub.subjectName && sub.subjectName.toLowerCase() === foundAssessment.subjectName.toLowerCase()) return false;
+                  return true;
+                });
+              }
+              return m;
+            });
+            localStorage.setItem('fis_mock_scores_v2', JSON.stringify(updatedMock));
+          }
+        } catch (_) {}
+      }
 
       window.dispatchEvent(new CustomEvent('fis:scores-updated'));
       window.dispatchEvent(new CustomEvent('fis:broadsheet-scores-updated'));
@@ -1483,27 +1448,6 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
 
   const effectiveTermFilter = profileTab === 'printable-slip' ? selectedPrintTerm : ledgerTermFilter;
 
-  const getAssessmentPeriod = (a: AssessmentRecord): 'first-half' | 'terminal' | 'untagged' => {
-    const rawPeriod = ((a as any).examPeriod || '').toLowerCase();
-    if (rawPeriod === 'first-half' || rawPeriod.includes('first half') || rawPeriod.includes('1st')) return 'first-half';
-    if (rawPeriod === 'terminal') return 'terminal';
-    if (a.teacherComment && a.teacherComment.trim().startsWith('{')) {
-      try {
-        const p = JSON.parse(a.teacherComment);
-        if (p.examPeriod === 'first-half') return 'first-half';
-        if (p.examPeriod === 'terminal') return 'terminal';
-      } catch (_) {}
-    }
-    const titleLower = (a.assessmentTitle || '').toLowerCase();
-    if (titleLower.includes('first half') || titleLower.includes('first-half') || titleLower.includes('1st half') || titleLower.includes('6th') || titleLower.includes('mid')) {
-      return 'first-half';
-    }
-    if (titleLower.includes('terminal')) {
-      return 'terminal';
-    }
-    return 'untagged';
-  };
-
   const termFilteredAssessments = assessments.filter((a) => {
     if (effectiveTermFilter && effectiveTermFilter !== 'all') {
       if (a.term && normalizeProfileTerm(a.term) !== normalizeProfileTerm(effectiveTermFilter)) {
@@ -1513,15 +1457,15 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     return true;
   });
 
-  const targetPeriod = selectedExamType === 'midterm' ? 'first-half' : 'terminal';
-  const hasAnyForTargetPeriod = termFilteredAssessments.some((a) => getAssessmentPeriod(a) === targetPeriod);
-  const periodFilteredAssessments =
-    profileTab === 'printable-slip' && hasAnyForTargetPeriod
-      ? termFilteredAssessments.filter((a) => {
-          const p = getAssessmentPeriod(a);
-          return p === targetPeriod || p === 'untagged';
-        })
-      : termFilteredAssessments;
+  const targetPeriod: 'first-half' | 'terminal' = selectedExamType === 'midterm' ? 'first-half' : 'terminal';
+  // Strictly filter assessments by the selected exam period ('first-half' vs 'terminal') across BOTH the Score Ledger tab and Official Result Slip tab
+  const periodFilteredAssessments = termFilteredAssessments.filter(
+    (a) => detectAssessmentExamPeriod(a) === targetPeriod
+  );
+
+  // Count assessments per period for badge display on toggle buttons
+  const firstHalfAssessmentsCount = termFilteredAssessments.filter((a) => detectAssessmentExamPeriod(a) === 'first-half').length;
+  const terminalAssessmentsCount = termFilteredAssessments.filter((a) => detectAssessmentExamPeriod(a) === 'terminal').length;
 
   const groupedSubjectMap = new Map<string, GroupedSubjectRow>();
 
@@ -1678,12 +1622,18 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     (r) => !r.isPending && (r.hasScore || r.totalScore > 0 || r.caScore !== null || r.examScore !== null)
   );
 
-  // Exam stage order for current report card view:
+  // Exam stage order for current report card / ledger view:
   // Stage 1 = Term 1 1st Half, Stage 2 = Term 1 Terminal (cumulative of 1st half + terminal)
   // Stage 3 = Term 2 1st Half, Stage 4 = Term 2 Terminal (cumulative of Terms 1 & 2)
   // Stage 5 = Term 3 1st Half, Stage 6 = Term 3 Terminal (session cumulative: Terms 1, 2 & 3)
+  const activeCgpaTerm =
+    profileTab === 'printable-slip'
+      ? selectedPrintTerm
+      : ledgerTermFilter === 'all'
+      ? selectedPrintTerm
+      : ledgerTermFilter;
   const reportCardStage = getExamStageOrder(
-    selectedPrintTerm,
+    activeCgpaTerm,
     selectedExamType === 'midterm' ? 'first-half' : 'terminal'
   );
 
@@ -1702,12 +1652,8 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     }
   } catch (_) {}
 
-  const hasDistinctFirstHalf = assessments.some((a) => getExamStageOrder(a.term, (a as any).examPeriod, a.assessmentTitle, a.teacherComment || undefined) === 1);
-  const hasDistinctFirstTerminal = assessments.some((a) => getExamStageOrder(a.term, (a as any).examPeriod, a.assessmentTitle, a.teacherComment || undefined) === 2);
-  const shouldIncludePriorStages =
-    reportCardStage > 2 ||
-    (reportCardStage === 2 && hasDistinctFirstHalf && hasDistinctFirstTerminal);
-
+  // Always pass allLocalScores and allServerScores so computeCumulativeCgpaForStudent computes
+  // Previous GPA, First Half GPA, Terminal GPA, and Cumulative GPA (addition & division of period GPAs)
   const cumulativeCgpaRes = computeCumulativeCgpaForStudent({
     studentDbId: student.id,
     studentIdNumber: student.studentId,
@@ -1719,8 +1665,8 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       totalScore: r.totalScore,
       units: 2,
     })),
-    allLocalScores: shouldIncludePriorStages ? localBroadsheetScores : [],
-    allServerScores: shouldIncludePriorStages ? assessments : [],
+    allLocalScores: localBroadsheetScores,
+    allServerScores: assessments,
     targetSession: student.session || '2026/2027',
     deletedIds: deletedScoreIds,
   });
@@ -1734,16 +1680,21 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
 
   // Handler to open Edit Modal for a grouped subject row
   const handleOpenEditSubjectRow = (row: GroupedSubjectRow) => {
+    const defaultTitle =
+      targetPeriod === 'first-half'
+        ? '1st Half Term Continuous Assessment & Exam'
+        : 'Terminal Assessment';
     const targetAssessment = row.caRecord || row.examRecord || row.primaryRecord || {
-      id: `subj_${student?.id}_${row.subjectId}`,
+      id: `subj_${student?.id}_${row.subjectId}_${targetPeriod}`,
       subjectId: row.subjectId,
       subjectName: row.subjectName,
       subjectCode: row.subjectCode,
       term: row.term,
       session: row.session,
+      examPeriod: targetPeriod,
       score: row.totalScore,
       maxScore: 100,
-      assessmentTitle: 'Terminal Assessment',
+      assessmentTitle: defaultTitle,
       assessmentType: 'Examination',
     } as any;
     setEditingAssessment(targetAssessment);
@@ -1753,15 +1704,17 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     setEditComment(row.teacherComment || '');
   };
 
-  // Handler to delete all records for a subject row
+  // Handler to delete all records for a subject row IN THE CURRENT EXAM PERIOD ONLY
   const handleDeleteSubjectRow = async (row: GroupedSubjectRow) => {
-    if (!confirm(`Are you sure you want to delete all recorded scores for ${row.subjectName}?`)) return;
+    const periodLabel = targetPeriod === 'first-half' ? 'First Half Exam' : 'Terminal Exam';
+    if (!confirm(`Are you sure you want to delete the ${periodLabel} scores for ${row.subjectName}?`)) return;
 
-    // Find all assessment records matching this subject
+    // Find assessment records matching this subject AND the current targetPeriod
     const related = assessments.filter(
       (a) =>
-        (a.subjectId && row.subjectId && Number(a.subjectId) === Number(row.subjectId)) ||
-        (a.subjectName && row.subjectName && a.subjectName.toLowerCase() === row.subjectName.toLowerCase())
+        detectAssessmentExamPeriod(a) === targetPeriod &&
+        ((a.subjectId && row.subjectId && Number(a.subjectId) === Number(row.subjectId)) ||
+         (a.subjectName && row.subjectName && a.subjectName.toLowerCase() === row.subjectName.toLowerCase()))
     );
 
     for (const rec of related) {
@@ -1770,32 +1723,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       } catch (_) {}
     }
 
-    // Direct deletion query to server to delete all scores for student + subject
-    try {
-      const q = new URLSearchParams();
-      if (student?.id) q.set('studentId', String(student.id));
-      if (row.subjectId) q.set('subjectId', String(row.subjectId));
-      if (row.term) q.set('term', row.term);
-      if (row.session) q.set('session', row.session);
-      await fetch(`/api/scores?${q.toString()}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token || 'local-teacher-auth:teacher@school.edu'}` },
-      });
-    } catch (_) {}
-
-    // Also remove from Supabase
-    try {
-      let targetStDbId = student?.id;
-      if (targetStDbId && row.subjectId) {
-        await supabase
-          .from('assessments')
-          .delete()
-          .eq('student_id', Number(targetStDbId))
-          .eq('subject_id', Number(row.subjectId));
-      }
-    } catch (_) {}
-
-    // In local broadsheet cache:
+    // In local broadsheet cache: only remove entries matching targetPeriod
     try {
       const cached = localStorage.getItem('fis_broadsheet_scores_v2');
       if (cached) {
@@ -1804,28 +1732,12 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           (l: any) =>
             !(
               (l.studentId === student?.id || l.studentNumber === student?.studentId) &&
-              (Number(l.subjectId) === Number(row.subjectId) || (l.subjectName && l.subjectName.toLowerCase() === row.subjectName.toLowerCase()))
+              (Number(l.subjectId) === Number(row.subjectId) || (l.subjectName && l.subjectName.toLowerCase() === row.subjectName.toLowerCase())) &&
+              (l.examPeriod || 'terminal') === targetPeriod
             )
         );
         localStorage.setItem('fis_broadsheet_scores_v2', JSON.stringify(filtered));
       }
-    } catch (_) {}
-
-    // Add subject deletion key to deletedIds
-    try {
-      const deletedRaw = localStorage.getItem('fis_deleted_score_ids_v1');
-      const deletedIds = new Set<string>(deletedRaw ? JSON.parse(deletedRaw) : []);
-      if (student?.id && row.subjectId) {
-        deletedIds.add(`key_${student.id}_${row.subjectId}`);
-        deletedIds.add(`key_${student.id}_${row.subjectId}_CA`);
-        deletedIds.add(`key_${student.id}_${row.subjectId}_Examination`);
-      }
-      if (student?.studentId && row.subjectId) {
-        deletedIds.add(`key_${student.studentId}_${row.subjectId}`);
-        deletedIds.add(`key_${student.studentId}_${row.subjectId}_CA`);
-        deletedIds.add(`key_${student.studentId}_${row.subjectId}_Examination`);
-      }
-      localStorage.setItem('fis_deleted_score_ids_v1', JSON.stringify([...deletedIds]));
     } catch (_) {}
 
     window.dispatchEvent(new CustomEvent('fis:scores-updated'));
@@ -2173,44 +2085,84 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           </div>
         </div>
 
-        {/* View Switcher: Assessments vs SS3 Mock Results vs Printable Report */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3 print:hidden">
-          <button
-            onClick={() => setProfileTab('assessments')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-              profileTab === 'assessments'
-                ? 'bg-emerald-700 text-white shadow-md shadow-emerald-950'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            Terminal Assessments & Tests ({assessments.length})
-          </button>
-
-          {isSS3 && (
+        {/* View Switcher: Assessments vs SS3 Mock Results vs Printable Report + First Half / Terminal Score Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => setProfileTab('mock-results')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                profileTab === 'mock-results'
-                  ? 'bg-amber-600 text-white shadow-md shadow-amber-950'
-                  : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
+              onClick={() => setProfileTab('assessments')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                profileTab === 'assessments'
+                  ? 'bg-emerald-700 text-white shadow-md shadow-emerald-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
               }`}
             >
-              <Award className="w-3.5 h-3.5 text-amber-300" />
-              SS3 Mock Results & Aggregate (/400)
+              Assessments & Score Ledger ({periodFilteredAssessments.length})
             </button>
-          )}
 
-          <button
-            onClick={() => setProfileTab('printable-slip')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-              profileTab === 'printable-slip'
-                ? 'bg-indigo-700 text-white shadow-md shadow-indigo-950'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Printer className="w-3.5 h-3.5 text-indigo-300" />
-            Official Result Slip
-          </button>
+            {isSS3 && (
+              <button
+                onClick={() => setProfileTab('mock-results')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                  profileTab === 'mock-results'
+                    ? 'bg-amber-600 text-white shadow-md shadow-amber-950'
+                    : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5 text-amber-300" />
+                SS3 Mock Results & Aggregate (/400)
+              </button>
+            )}
+
+            <button
+              onClick={() => setProfileTab('printable-slip')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                profileTab === 'printable-slip'
+                  ? 'bg-indigo-700 text-white shadow-md shadow-indigo-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <Printer className="w-3.5 h-3.5 text-indigo-300" />
+              Official Result Slip
+            </button>
+          </div>
+
+          {/* Clickable First Half Score vs Terminal Score Switcher */}
+          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => {
+                hasUserSelectedPeriodRef.current = true;
+                setSelectedExamType('midterm');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                selectedExamType === 'midterm'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <span>First Half Score</span>
+              <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${selectedExamType === 'midterm' ? 'bg-slate-950/20 text-slate-950 font-black' : 'bg-slate-800 text-amber-300'}`}>
+                {firstHalfAssessmentsCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hasUserSelectedPeriodRef.current = true;
+                setSelectedExamType('terminal');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                selectedExamType === 'terminal'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <span>Terminal Score</span>
+              <span className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${selectedExamType === 'terminal' ? 'bg-slate-950/25 text-white font-black' : 'bg-slate-800 text-emerald-300'}`}>
+                {terminalAssessmentsCount}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* TAB 1: CONTINUOUS ASSESSMENTS */}
@@ -2240,16 +2192,21 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
             </div>
           ) : (
             <div className="space-y-6">
-              {/* Subject-Wise Breakdown */}
+              {/* Subject-Wise Breakdown (Filtered by selected First Half Score vs Terminal Score) */}
               {Object.keys(subjectPerformance).length > 0 && (
                 <div className="bg-slate-800/80 border border-slate-700 p-6 rounded-2xl">
-                  <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-emerald-400" />
-                    Subject Performance Summary
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <h3 className="text-base font-bold text-white flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-emerald-400" />
+                      Subject Performance Summary ({selectedExamType === 'midterm' ? 'First Half Score' : 'Terminal Score'})
+                    </h3>
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {Object.entries(subjectPerformance).map(([subj, records]) => {
-                      const validRecords = Array.isArray(records) ? records : [];
+                      const validRecords = (Array.isArray(records) ? records : []).filter(
+                        (r) => r.assessmentType === 'SS3_MOCK' || detectAssessmentExamPeriod(r) === targetPeriod
+                      );
+                      if (validRecords.length === 0) return null;
                       const total = validRecords.reduce(
                         (acc, curr) => acc + (Number(curr?.percentage) || 0),
                         0
@@ -2264,12 +2221,12 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    if (!confirm(`Are you sure you want to delete all recorded scores for "${subj}"? This will immediately remove this subject from the student profile and the broadsheet.`)) return;
+                                    if (!confirm(`Are you sure you want to delete the ${selectedExamType === 'midterm' ? 'First Half' : 'Terminal'} recorded scores for "${subj}"?`)) return;
                                     for (const rec of validRecords) {
                                       await handleDeleteScore(rec.id, subj, rec);
                                     }
                                   }}
-                                  title={`Delete all recorded scores for ${subj}`}
+                                  title={`Delete ${selectedExamType === 'midterm' ? 'First Half' : 'Terminal'} scores for ${subj}`}
                                   className="p-1 rounded-md text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -2346,7 +2303,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   <div>
                     <h3 className="font-bold text-white text-sm flex items-center gap-2">
                       <Clock className="w-4 h-4 text-emerald-400" />
-                      Complete Assessment & Score Ledger
+                      Complete Assessment & Score Ledger ({selectedExamType === 'midterm' ? 'First Half Score' : 'Terminal Score'})
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
                       Continuous assessments (CA max 40), periodic tests, and examination (max 60) recorded on sheet, totaling 100 per subject.
@@ -2354,13 +2311,48 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
+                    {/* First Half Score vs Terminal Score Toggle inside Ledger Header */}
+                    <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasUserSelectedPeriodRef.current = true;
+                          setSelectedExamType('midterm');
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          selectedExamType === 'midterm'
+                            ? 'bg-amber-500 text-slate-950 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        First Half Score
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hasUserSelectedPeriodRef.current = true;
+                          setSelectedExamType('terminal');
+                        }}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          selectedExamType === 'terminal'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Terminal Score
+                      </button>
+                    </div>
+
                     {/* Term Filter Bar */}
                     <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl p-1">
                       {(['all', 'First Term', 'Second Term', 'Third Term'] as const).map((t) => (
                         <button
                           key={t}
                           type="button"
-                          onClick={() => setLedgerTermFilter(t)}
+                          onClick={() => {
+                            setLedgerTermFilter(t);
+                            if (t !== 'all') setSelectedPrintTerm(t);
+                          }}
                           className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                             ledgerTermFilter === t
                               ? 'bg-emerald-600 text-white shadow-sm'
@@ -2371,16 +2363,51 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                         </button>
                       ))}
                     </div>
+                  </div>
+                </div>
 
-                    {isSenior ? (
-                      <span className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5">
-                        <Award className="w-3.5 h-3.5 text-amber-300" />
-                        Senior CGPA: {cgpaSummary.cgpa.toFixed(2)} / 5.00 ({cgpaSummary.totalUnits} Units)
-                      </span>
-                    ) : (
-                      <span className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 rounded-xl text-xs font-mono font-bold flex items-center gap-1.5">
-                        <Award className="w-3.5 h-3.5 text-emerald-400" />
-                        Class Average: {juniorAverageSummary.averagePercentage}% ({juniorAverageSummary.overallGrade})
+                {/* 4-Column GPA Breakdown Banner: Previous GPA, First Half GPA, Terminal GPA, Cumulative GPA (CGPA) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 text-xs">
+                  <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                      Previous GPA
+                    </span>
+                    <strong className="text-sm font-mono font-black text-slate-200 mt-0.5 block">
+                      {cumulativeCgpaRes.previousGpa !== null
+                        ? `${cumulativeCgpaRes.previousGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${selectedExamType === 'midterm' ? 'bg-amber-500/15 border-amber-500/40' : 'bg-slate-900/90 border-slate-800'}`}>
+                    <span className="text-[10px] uppercase font-bold text-amber-300 block">
+                      First Half GPA
+                    </span>
+                    <strong className="text-sm font-mono font-black text-amber-300 mt-0.5 block">
+                      {cumulativeCgpaRes.firstHalfGpa !== null
+                        ? `${cumulativeCgpaRes.firstHalfGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${selectedExamType === 'terminal' ? 'bg-indigo-500/15 border-indigo-500/40' : 'bg-slate-900/90 border-slate-800'}`}>
+                    <span className="text-[10px] uppercase font-bold text-indigo-300 block">
+                      Terminal GPA
+                    </span>
+                    <strong className="text-sm font-mono font-black text-indigo-300 mt-0.5 block">
+                      {cumulativeCgpaRes.terminalGpa !== null
+                        ? `${cumulativeCgpaRes.terminalGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40">
+                    <span className="text-[10px] uppercase font-bold text-emerald-300 block">
+                      Cumulative GPA (CGPA)
+                    </span>
+                    <strong className="text-sm font-mono font-black text-emerald-400 mt-0.5 block">
+                      {`${cumulativeCgpaRes.cgpa.toFixed(2)} / 5.00`}
+                    </strong>
+                    {cumulativeCgpaRes.formulaBreakdown && (
+                      <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                        {cumulativeCgpaRes.formulaBreakdown}
                       </span>
                     )}
                   </div>
@@ -2667,25 +2694,31 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-xl p-1">
                     <button
                       type="button"
-                      onClick={() => setSelectedExamType('terminal')}
+                      onClick={() => {
+                        hasUserSelectedPeriodRef.current = true;
+                        setSelectedExamType('midterm');
+                      }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                        selectedExamType === 'terminal'
-                          ? 'bg-indigo-600 text-white shadow-sm'
+                        selectedExamType === 'midterm'
+                          ? 'bg-amber-500 text-slate-950 shadow-sm'
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      Terminal Exam
+                      First Half Score
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSelectedExamType('midterm')}
+                      onClick={() => {
+                        hasUserSelectedPeriodRef.current = true;
+                        setSelectedExamType('terminal');
+                      }}
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                        selectedExamType === 'midterm'
-                          ? 'bg-indigo-600 text-white shadow-sm'
+                        selectedExamType === 'terminal'
+                          ? 'bg-emerald-600 text-white shadow-sm'
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      First Half Exam (Mid-Term)
+                      Terminal Score
                     </button>
                   </div>
                 </div>
@@ -2805,79 +2838,91 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Student Details Row: Class, Guidance Detail, Term Recorded, Cumulative GPA, and for SS1 to SS3: Class Average over 100 */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 my-6 p-4.5 bg-slate-950/80 print:bg-slate-100 rounded-2xl border border-slate-800 print:border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1.5 print:grid-cols-4 print:text-[9px] print:rounded-lg">
+                {/* 3. Student Details Row + Explicit Previous GPA, First Half GPA, Terminal GPA, Cumulative GPA (CGPA), and Class Average (100) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-4 bg-slate-950/80 print:bg-slate-100 rounded-2xl border border-slate-800 print:border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:grid-cols-4 print:text-[8.5px] print:rounded-lg">
                   <div>
-                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
                       Scholar Name
                     </span>
-                    <strong className="text-white print:text-black text-sm print:text-[9.5px]">
+                    <strong className="text-white print:text-black text-sm print:text-[9px]">
                       {student.firstName} {student.surname}
                     </strong>
                   </div>
 
                   <div>
-                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
                       Class
                     </span>
-                    <strong className="text-white print:text-black text-sm print:text-[9.5px] font-bold">
+                    <strong className="text-white print:text-black text-sm print:text-[9px] font-bold">
                       {student.currentClass}
                     </strong>
                   </div>
 
-                  <div className="col-span-2">
-                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
-                      Guidance Detail (Parent / Guardian)
-                    </span>
-                    <strong className="text-white print:text-black print:text-[9.5px] truncate block">
-                      {student.parentName || 'Parent / Guardian on File'}{' '}
-                      {student.parentPhone ? `• Contact: ${student.parentPhone}` : ''}
-                    </strong>
-                  </div>
-
                   <div>
-                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
                       Term Recorded
                     </span>
-                    <strong className="text-white print:text-black font-semibold print:text-[9.5px]">
+                    <strong className="text-white print:text-black font-semibold print:text-[9px]">
                       {selectedPrintTerm} ({selectedExamType === 'midterm' ? 'First Half' : 'Terminal'})
                     </strong>
                   </div>
 
                   <div>
-                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                      Class Average (100)
+                    </span>
+                    <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-sm print:text-[9px]">
+                      {isSenior ? seniorAverageOver100 : juniorAverageSummary.averagePercentage}% <span className="text-[10px] print:text-[7.5px] font-normal text-slate-400 print:text-slate-600">(100)</span>
+                    </strong>
+                  </div>
+
+                  {/* Row 2: Previous GPA | First Half GPA | Terminal GPA | Cumulative GPA (CGPA) */}
+                  <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                      Previous GPA
+                    </span>
+                    <strong className="text-slate-200 print:text-black font-mono font-bold text-sm print:text-[9px]">
+                      {cumulativeCgpaRes.previousGpa !== null
+                        ? `${cumulativeCgpaRes.previousGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                      First Half GPA
+                    </span>
+                    <strong className="text-amber-300 print:text-black font-mono font-bold text-sm print:text-[9px]">
+                      {cumulativeCgpaRes.firstHalfGpa !== null
+                        ? `${cumulativeCgpaRes.firstHalfGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                    <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                      Terminal GPA
+                    </span>
+                    <strong className="text-indigo-300 print:text-black font-mono font-bold text-sm print:text-[9px]">
+                      {cumulativeCgpaRes.terminalGpa !== null
+                        ? `${cumulativeCgpaRes.terminalGpa.toFixed(2)} / 5.00`
+                        : '—'}
+                    </strong>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                    <span className="text-emerald-400 print:text-emerald-900 block text-[10px] print:text-[7.5px] uppercase font-extrabold">
                       Cumulative GPA (CGPA)
                     </span>
                     <strong className="text-emerald-400 print:text-emerald-900 font-mono font-black text-sm print:text-[9.5px]">
                       {`${cumulativeCgpaRes.cgpa.toFixed(2)} / 5.00`}
                     </strong>
-                    {cumulativeCgpaRes.scopeLabel && (
-                      <span className="text-[9px] print:text-[7px] text-slate-400 print:text-slate-600 block font-normal leading-tight">
-                        ({cumulativeCgpaRes.scopeLabel})
+                    {cumulativeCgpaRes.formulaBreakdown && (
+                      <span className="text-[9px] print:text-[7px] text-slate-400 print:text-slate-700 block font-mono leading-tight">
+                        {cumulativeCgpaRes.formulaBreakdown}
                       </span>
                     )}
                   </div>
-
-                  {/* For SS1 to SS3: After cumulative GPA, average over 100 */}
-                  {isSenior ? (
-                    <div className="col-span-2">
-                      <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
-                        Class Average (100)
-                      </span>
-                      <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-base print:text-[9.5px]">
-                        {seniorAverageOver100}% <span className="text-xs print:text-[8px] font-normal text-slate-400 print:text-slate-600">(100)</span>
-                      </strong>
-                    </div>
-                  ) : (
-                    <div className="col-span-2">
-                      <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[8px] uppercase font-semibold">
-                        Class Average (100)
-                      </span>
-                      <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-base print:text-[9.5px]">
-                        {juniorAverageSummary.averagePercentage}% <span className="text-xs print:text-[8px] font-normal text-slate-400 print:text-slate-600">(100)</span>
-                      </strong>
-                    </div>
-                  )}
                 </div>
 
                 {/* 4. Official Academic Scores Table */}

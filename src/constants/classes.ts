@@ -456,8 +456,38 @@ export function getSubjectCanonicalKey(id?: number | string | null, code?: strin
   return 'unknown';
 }
 
+export function detectAssessmentExamPeriod(rec?: {
+  examPeriod?: string | null;
+  assessmentTitle?: string | null;
+  teacherComment?: string | null;
+} | null): 'first-half' | 'terminal' {
+  const p = String(rec?.examPeriod || '').toLowerCase().trim();
+  if (p === 'first-half' || p === 'midterm' || p === '1st-half' || p.includes('first half') || p.includes('1st')) {
+    return 'first-half';
+  }
+  if (p === 'terminal' || p === 'final') {
+    return 'terminal';
+  }
+  const combined = `${rec?.assessmentTitle || ''} ${rec?.teacherComment || ''}`.toLowerCase();
+  if (
+    combined.includes('first half') ||
+    combined.includes('first-half') ||
+    combined.includes('1st half') ||
+    combined.includes('6th') ||
+    combined.includes('mid')
+  ) {
+    return 'first-half';
+  }
+  return 'terminal';
+}
+
 export interface CumulativeCgpaResult {
   cgpa: number;
+  previousGpa: number | null;
+  firstHalfGpa: number | null;
+  terminalGpa: number | null;
+  currentPeriodGpa: number;
+  formulaBreakdown: string;
   totalUnits: number;
   totalQualityPoints: number;
   standing: string;
@@ -468,12 +498,13 @@ export interface CumulativeCgpaResult {
 }
 
 // Compute Cumulative CGPA for a student:
-// - On 1st Half Exam: GPA of 1st Half Exam subjects
-// - On Terminal Exam report card: cumulative of both 1st Half and Terminal (distinct exams)
-// - For 2nd Term: cumulative of all available results up to 2nd Term (Term 1 + Term 2)
-// - For 3rd Term: cumulative of all available results across the entire session (Terms 1, 2 & 3)
-// Formula: GPA = Total Quality Points / Total Units
-// where each subject has 2 Units, and Point = GradePoint (5,4,3,2,1,0) * 2
+// - Tracks each stage (1..6) independently so First Half and Terminal scores never overwrite each other
+// - Computes:
+//   * previousGpa: Cumulative GPA from prior term(s) in the session (null in 1st Term)
+//   * firstHalfGpa: GPA of the current term's First Half Exam
+//   * terminalGpa: GPA of the current term's Terminal Exam
+//   * cgpa: Cumulative GPA = addition and division of the available period GPAs
+//     (e.g. (First Half GPA + Terminal GPA) / 2 on 1st Term Terminal result, or (Previous GPA + First Half GPA + Terminal GPA) / 3 in 2nd/3rd Term)
 export function computeCumulativeCgpaForStudent(params: {
   studentDbId: string | number;
   studentIdNumber: string;
@@ -549,11 +580,11 @@ export function computeCumulativeCgpaForStudent(params: {
     explicitTotal: number | null;
   }
 
-  // Deduplication map: key = `${stageOrder}_${canonicalSubjectKey}`
+  // Deduplication map across all stages 1..6: key = `${stageOrder}_${canonicalSubjectKey}`
   const stageSubjectScores = new Map<string, StageEntry>();
   const currentStageCanonicalKeys = new Set<string>();
 
-  // 1. Current stage live scores take highest precedence and are locked against overwrite
+  // 1. Current stage live scores take highest precedence for currentStage and are locked against overwrite
   (currentStageScores || []).forEach((item) => {
     const tot = Number(item.totalScore);
     if (!isNaN(tot) && tot >= 0) {
@@ -570,7 +601,7 @@ export function computeCumulativeCgpaForStudent(params: {
     }
   });
 
-  // 2. Local broadsheet scores (fis_broadsheet_scores_v2) for stages <= currentStage
+  // 2. Local broadsheet scores (fis_broadsheet_scores_v2) across all stages 1..6
   (allLocalScores || []).forEach((l: any) => {
     if (!l) return;
     const lStId = String(l.studentId || '').toUpperCase().trim();
@@ -587,21 +618,23 @@ export function computeCumulativeCgpaForStudent(params: {
     if (l.session && targetSession && l.session.trim() !== targetSession.trim()) return;
 
     const lStage = getExamStageOrder(l.term, l.examPeriod);
-    if (lStage <= currentStage) {
-      const subKey = resolveCanonicalKey(l.subjectId, l.subjectCode, l.subjectName);
-      const key = `${lStage}_${subKey}`;
-      // Do not overwrite locked currentStage entries, and do not fabricate duplicate earlier stage if currentStage already owns the un-periodized record
-      const existing = stageSubjectScores.get(key);
-      if (existing?.locked) return;
-      if (!existing) {
+    const subKey = resolveCanonicalKey(l.subjectId, l.subjectCode, l.subjectName);
+    const key = `${lStage}_${subKey}`;
+    const existing = stageSubjectScores.get(key);
+    if (existing?.locked) return;
+    if (!existing) {
+      const hasTest = l.testScore !== undefined && l.testScore !== null && l.testScore !== '';
+      const hasExam = l.examScore !== undefined && l.examScore !== null && l.examScore !== '';
+      const hasTotal = l.totalScore !== undefined && l.totalScore !== null && l.totalScore !== '';
+      if (hasTest || hasExam || hasTotal) {
         const tot = Number(l.totalScore ?? ((Number(l.testScore) || 0) + (Number(l.examScore) || 0)));
-        if (!isNaN(tot) && tot >= 0 && (l.totalScore !== undefined || l.testScore !== undefined || l.examScore !== undefined)) {
+        if (!isNaN(tot) && tot >= 0) {
           stageSubjectScores.set(key, {
             totalScore: Math.min(100, tot),
             units: 2,
             locked: true,
-            ca: l.testScore !== undefined && l.testScore !== null ? Number(l.testScore) : null,
-            exam: l.examScore !== undefined && l.examScore !== null ? Number(l.examScore) : null,
+            ca: hasTest ? Number(l.testScore) : null,
+            exam: hasExam ? Number(l.examScore) : null,
             explicitTotal: Math.min(100, tot),
           });
         }
@@ -609,7 +642,7 @@ export function computeCumulativeCgpaForStudent(params: {
     }
   });
 
-  // 3. Server assessments (/api/scores) for prior stages (or unpopulated entries)
+  // 3. Server assessments (/api/scores) across all stages 1..6
   (allServerScores || []).forEach((s: any) => {
     if (!s) return;
     const sDbId = String(s.studentDbId || s.studentId || '').trim();
@@ -625,84 +658,152 @@ export function computeCumulativeCgpaForStudent(params: {
     if (s.session && targetSession && s.session.trim() !== targetSession.trim()) return;
 
     const sStage = getExamStageOrder(s.term, s.examPeriod, s.assessmentTitle, s.teacherComment);
-    if (sStage <= currentStage) {
-      const subKey = resolveCanonicalKey(s.subjectId, s.subjectCode, s.subjectName);
-      const key = `${sStage}_${subKey}`;
+    const subKey = resolveCanonicalKey(s.subjectId, s.subjectCode, s.subjectName);
+    const key = `${sStage}_${subKey}`;
 
-      // Never overwrite or corrupt locked entries from currentStageScores / localScores
-      const currentEntry = stageSubjectScores.get(key);
-      if (currentEntry?.locked) return;
+    const currentEntry = stageSubjectScores.get(key);
+    if (currentEntry?.locked) return;
+    if (sStage === currentStage && currentStageCanonicalKeys.has(subKey)) return;
 
-      // If this record has NO explicit examPeriod and currentStage already has this subject locked,
-      // avoid splitting an un-tagged CA/Exam record into a phantom duplicate in stage - 1
-      if (sStage === currentStage && currentStageCanonicalKeys.has(subKey)) return;
+    let entry: StageEntry = currentEntry || {
+      totalScore: 0,
+      units: 2,
+      ca: null,
+      exam: null,
+      explicitTotal: null,
+    };
 
-      let entry: StageEntry = currentEntry || {
-        totalScore: 0,
-        units: 2,
-        ca: null,
-        exam: null,
-        explicitTotal: null,
-      };
+    let parsedCa: number | null = null;
+    let parsedExam: number | null = null;
+    let parsedTotal: number | null = null;
 
-      let parsedCa: number | null = null;
-      let parsedExam: number | null = null;
-      let parsedTotal: number | null = null;
+    if (s.teacherComment && typeof s.teacherComment === 'string' && s.teacherComment.trim().startsWith('{')) {
+      try {
+        const p = JSON.parse(s.teacherComment);
+        if (p.caScore !== undefined && p.caScore !== null && p.caScore !== '') parsedCa = Number(p.caScore);
+        if (p.examScore !== undefined && p.examScore !== null && p.examScore !== '') parsedExam = Number(p.examScore);
+        if (p.totalScore !== undefined && p.totalScore !== null && p.totalScore !== '') parsedTotal = Number(p.totalScore);
+      } catch (_) {}
+    }
 
-      if (s.teacherComment && typeof s.teacherComment === 'string' && s.teacherComment.trim().startsWith('{')) {
-        try {
-          const p = JSON.parse(s.teacherComment);
-          if (p.caScore !== undefined && p.caScore !== null && p.caScore !== '') parsedCa = Number(p.caScore);
-          if (p.examScore !== undefined && p.examScore !== null && p.examScore !== '') parsedExam = Number(p.examScore);
-          if (p.totalScore !== undefined && p.totalScore !== null && p.totalScore !== '') parsedTotal = Number(p.totalScore);
-        } catch (_) {}
-      }
+    if (parsedCa !== null && !isNaN(parsedCa)) entry.ca = parsedCa;
+    if (parsedExam !== null && !isNaN(parsedExam)) entry.exam = parsedExam;
+    if (parsedTotal !== null && !isNaN(parsedTotal)) entry.explicitTotal = parsedTotal;
 
-      if (parsedCa !== null && !isNaN(parsedCa)) entry.ca = parsedCa;
-      if (parsedExam !== null && !isNaN(parsedExam)) entry.exam = parsedExam;
-      if (parsedTotal !== null && !isNaN(parsedTotal)) entry.explicitTotal = parsedTotal;
+    const scNum = Number(s.score);
+    const maxS = Number(s.maxScore) || 100;
+    const titleLower = (s.assessmentTitle || '').toLowerCase();
+    const typeUpper = (s.assessmentType || '').toUpperCase();
 
-      const scNum = Number(s.score);
-      const maxS = Number(s.maxScore) || 100;
-      const titleLower = (s.assessmentTitle || '').toLowerCase();
-      const typeUpper = (s.assessmentType || '').toUpperCase();
+    if (!isNaN(scNum)) {
+      if (typeUpper === 'SS3_MOCK' || (maxS === 100 && parsedCa === null && parsedExam === null)) {
+        entry.explicitTotal = scNum;
+      } else {
+        const isCA = typeUpper === 'CA' || typeUpper === 'TEST' || maxS === 40 || titleLower.includes('ca') || titleLower.includes('test');
+        const isExam = typeUpper === 'EXAMINATION' || typeUpper === 'EXAM' || maxS === 60 || titleLower.includes('exam');
 
-      if (!isNaN(scNum)) {
-        if (typeUpper === 'SS3_MOCK' || (maxS === 100 && parsedCa === null && parsedExam === null)) {
+        if (isCA && entry.ca === null) {
+          entry.ca = scNum;
+        } else if (isExam && entry.exam === null) {
+          entry.exam = scNum;
+        } else if (entry.explicitTotal === null && maxS === 100) {
           entry.explicitTotal = scNum;
-        } else {
-          const isCA = typeUpper === 'CA' || typeUpper === 'TEST' || maxS === 40 || titleLower.includes('ca') || titleLower.includes('test');
-          const isExam = typeUpper === 'EXAMINATION' || typeUpper === 'EXAM' || maxS === 60 || titleLower.includes('exam');
-
-          if (isCA && entry.ca === null) {
-            entry.ca = scNum;
-          } else if (isExam && entry.exam === null) {
-            entry.exam = scNum;
-          } else if (entry.explicitTotal === null && maxS === 100) {
-            entry.explicitTotal = scNum;
-          }
         }
       }
+    }
 
-      if (entry.ca !== null || entry.exam !== null) {
-        entry.totalScore = Math.min(100, (entry.ca || 0) + (entry.exam || 0));
-      } else if (entry.explicitTotal !== null) {
-        entry.totalScore = Math.min(100, entry.explicitTotal);
+    if (entry.ca !== null || entry.exam !== null) {
+      entry.totalScore = Math.min(100, (entry.ca || 0) + (entry.exam || 0));
+    } else if (entry.explicitTotal !== null) {
+      entry.totalScore = Math.min(100, entry.explicitTotal);
+    }
+
+    stageSubjectScores.set(key, entry);
+  });
+
+  // Helper to get all subject entries for a specific stage number (1..6)
+  const getEntriesForStage = (stNum: number): StageEntry[] => {
+    const list: StageEntry[] = [];
+    stageSubjectScores.forEach((val, key) => {
+      if (key.startsWith(`${stNum}_`)) {
+        list.push(val);
       }
+    });
+    return list;
+  };
 
-      stageSubjectScores.set(key, entry);
+  // Helper to compute the GPA of a single stage (returns null if no subjects recorded in that stage)
+  const getSingleStageGpa = (stNum: number): number | null => {
+    const entries = getEntriesForStage(stNum);
+    if (entries.length === 0) return null;
+    return calculateCgpa(entries).cgpa;
+  };
+
+  // Determine current term's First Half stage, Terminal stage, and prior term stages
+  const termIndex = Math.ceil(currentStage / 2); // 1 = First Term, 2 = Second Term, 3 = Third Term
+  const termFirstHalfStage = (termIndex - 1) * 2 + 1; // 1, 3, or 5
+  const termTerminalStage = (termIndex - 1) * 2 + 2; // 2, 4, or 6
+  const priorTermStages: number[] = [];
+  for (let s = 1; s < termFirstHalfStage; s++) {
+    priorTermStages.push(s);
+  }
+
+  const firstHalfGpa = getSingleStageGpa(termFirstHalfStage);
+  const terminalGpa = getSingleStageGpa(termTerminalStage);
+
+  // Previous GPA (average of available stage GPAs from prior terms in this session)
+  let previousGpa: number | null = null;
+  if (priorTermStages.length > 0) {
+    const priorGpas = priorTermStages
+      .map((st) => getSingleStageGpa(st))
+      .filter((g): g is number => g !== null);
+    if (priorGpas.length > 0) {
+      const sumPrior = priorGpas.reduce((acc, g) => acc + g, 0);
+      previousGpa = Number((sumPrior / priorGpas.length).toFixed(2));
+    }
+  }
+
+  const isViewingFirstHalf = currentStage === termFirstHalfStage;
+  const currentPeriodGpa = isViewingFirstHalf ? (firstHalfGpa ?? 0) : (terminalGpa ?? 0);
+
+  // Compute Cumulative GPA (CGPA) as addition and division of the available period GPAs:
+  // - On Terminal Result: average of available [previousGpa, firstHalfGpa, terminalGpa]
+  //   (In 1st Term when First Half and Terminal exist: (First Half GPA + Terminal GPA) / 2)
+  // - On First Half Result: average of available [previousGpa, firstHalfGpa]
+  //   (In 1st Term First Half: First Half GPA)
+  const gpaComponents: Array<{ label: string; value: number }> = [];
+  if (previousGpa !== null) {
+    gpaComponents.push({ label: 'Prev GPA', value: previousGpa });
+  }
+  if (firstHalfGpa !== null) {
+    gpaComponents.push({ label: '1st Half GPA', value: firstHalfGpa });
+  }
+  if (!isViewingFirstHalf && terminalGpa !== null) {
+    gpaComponents.push({ label: 'Terminal GPA', value: terminalGpa });
+  } else if (isViewingFirstHalf && firstHalfGpa === null && terminalGpa !== null) {
+    // Fallback if viewing 1st Half before 1st Half scores exist
+    gpaComponents.push({ label: 'Terminal GPA', value: terminalGpa });
+  }
+
+  // Collect all entries up to currentStage for totalUnits, totalQualityPoints, and average percentage
+  const cumulativeList: StageEntry[] = [];
+  stageSubjectScores.forEach((val, key) => {
+    const stNum = Number(key.split('_')[0]);
+    if (!isNaN(stNum) && stNum <= currentStage) {
+      cumulativeList.push(val);
     }
   });
 
-  // If Stage 2 (Terminal) has subjects already in currentStageScores, and Stage 1 has partial-only entries
-  // (e.g. a lone Exam record without CA that has total < 40/60 because its CA was untagged into Stage 2),
-  // avoid double counting a single exam when no distinct 1st Half CA exists and both Stage 1 & Stage 2 share the exact same single sitting
-  const cumulativeList = Array.from(stageSubjectScores.values());
   const scopeLabel = getStageScopeLabel(currentStage);
 
-  if (cumulativeList.length === 0) {
+  if (cumulativeList.length === 0 && gpaComponents.length === 0) {
     return {
       cgpa: 0,
+      previousGpa,
+      firstHalfGpa,
+      terminalGpa,
+      currentPeriodGpa: 0,
+      formulaBreakdown: 'No GPA recorded yet',
       totalUnits: 0,
       totalQualityPoints: 0,
       standing: 'No Scores Recorded',
@@ -713,16 +814,53 @@ export function computeCumulativeCgpaForStudent(params: {
     };
   }
 
-  const cgpaSummary = calculateCgpa(cumulativeList);
+  const rawCgpaSummary = calculateCgpa(cumulativeList.length > 0 ? cumulativeList : getEntriesForStage(currentStage));
+  const finalCgpa =
+    gpaComponents.length > 0
+      ? Number((gpaComponents.reduce((acc, c) => acc + c.value, 0) / gpaComponents.length).toFixed(2))
+      : rawCgpaSummary.cgpa;
+
+  let standing = 'Carry Over / Needs Improvement';
+  let gradeBadge = 'F9';
+  if (finalCgpa >= 4.5) {
+    standing = 'Distinction / First Class';
+    gradeBadge = 'A1';
+  } else if (finalCgpa >= 3.5) {
+    standing = 'Very Good / Second Class Upper';
+    gradeBadge = 'B2';
+  } else if (finalCgpa >= 2.5) {
+    standing = 'Credit / Second Class Lower';
+    gradeBadge = 'C4';
+  } else if (finalCgpa >= 1.5) {
+    standing = 'Pass / Third Class';
+    gradeBadge = 'D7';
+  } else if (finalCgpa >= 1.0) {
+    standing = 'Fair Pass';
+    gradeBadge = 'E8';
+  }
+
+  const formulaBreakdown =
+    gpaComponents.length > 1
+      ? `(${gpaComponents.map((c) => c.value.toFixed(2)).join(' + ')}) ÷ ${gpaComponents.length} = ${finalCgpa.toFixed(2)}`
+      : gpaComponents.length === 1
+      ? `${gpaComponents[0].label}: ${finalCgpa.toFixed(2)}`
+      : `${finalCgpa.toFixed(2)}`;
+
   const totalMarks = cumulativeList.reduce((acc, curr) => acc + curr.totalScore, 0);
-  const cumulativeAveragePercentage = Math.round((totalMarks / cumulativeList.length) * 10) / 10;
+  const cumulativeAveragePercentage =
+    cumulativeList.length > 0 ? Math.round((totalMarks / cumulativeList.length) * 10) / 10 : 0;
 
   return {
-    cgpa: cgpaSummary.cgpa,
-    totalUnits: cgpaSummary.totalUnits,
-    totalQualityPoints: cgpaSummary.totalQualityPoints,
-    standing: cgpaSummary.standing,
-    gradeBadge: cgpaSummary.gradeBadge,
+    cgpa: finalCgpa,
+    previousGpa,
+    firstHalfGpa,
+    terminalGpa,
+    currentPeriodGpa,
+    formulaBreakdown,
+    totalUnits: rawCgpaSummary.totalUnits,
+    totalQualityPoints: rawCgpaSummary.totalQualityPoints,
+    standing,
+    gradeBadge,
     scopeLabel,
     qualifyingSubjectCount: cumulativeList.length,
     cumulativeAveragePercentage,

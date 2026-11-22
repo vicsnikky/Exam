@@ -44,6 +44,7 @@ import {
   getExamStageOrder,
   getStageScopeLabel,
   computeCumulativeCgpaForStudent,
+  detectAssessmentExamPeriod,
 } from '../constants/classes.ts';
 import { Subject, Student } from '../types/index.ts';
 import { fetchAllSubjectsUnified } from '../lib/subjectStore.ts';
@@ -268,8 +269,13 @@ export const ClassBroadsheet: React.FC = () => {
     enteredSubjectsCount: number;
     averageScore: number;
     rank?: number;
-    // Senior Secondary CGPA additions (5.0 scale, 2 units per subject)
+    // Senior Secondary & Cumulative CGPA additions (5.0 scale, 2 units per subject)
     cgpa?: number;
+    previousGpa?: number | null;
+    firstHalfGpa?: number | null;
+    terminalGpa?: number | null;
+    currentPeriodGpa?: number;
+    formulaBreakdown?: string;
     totalUnits?: number;
     totalQualityPoints?: number;
     standing?: string;
@@ -654,7 +660,7 @@ export const ClassBroadsheet: React.FC = () => {
 
   const isSecondary = isSecondaryClass(selectedClass);
   const isSenior = isSeniorSecondaryClass(selectedClass);
-  const effectiveExamPeriod: 'first-half' | 'terminal' = isSecondary ? examPeriod : 'terminal';
+  const effectiveExamPeriod: 'first-half' | 'terminal' = examPeriod;
 
   // Load students & subjects & scores
   const loadData = async () => {
@@ -1213,11 +1219,7 @@ export const ClassBroadsheet: React.FC = () => {
       return;
     }
 
-    const periodLabel = isSecondary
-      ? effectiveExamPeriod === 'first-half'
-        ? '1st Half (6th Week)'
-        : 'Terminal'
-      : 'Terminal';
+    const periodLabel = effectiveExamPeriod === 'first-half' ? '1st Half (6th Week)' : 'Terminal';
 
     try {
       // Delete previous CA if now cleared
@@ -1250,6 +1252,7 @@ export const ClassBroadsheet: React.FC = () => {
           maxScore: 40,
           session: selectedSession,
           term: selectedTerm,
+          examPeriod: effectiveExamPeriod,
           teacherComment: `[Period: ${effectiveExamPeriod}] Recorded via Broadsheet for ${activeCell.subject.name}`,
         };
 
@@ -1275,7 +1278,7 @@ export const ClassBroadsheet: React.FC = () => {
           }
         }
 
-        // Direct Supabase cloud persistence safeguard
+        // Direct Supabase cloud persistence safeguard (delete only same examPeriod rows before insert)
         try {
           let targetStDbId = activeCell.student.id;
           if (isNaN(Number(targetStDbId)) || Number(targetStDbId) > 2147483647) {
@@ -1288,6 +1291,25 @@ export const ClassBroadsheet: React.FC = () => {
           }
 
           if (targetStDbId && !isNaN(Number(targetStDbId))) {
+            const { data: existingRows } = await supabase
+              .from('assessments')
+              .select('id, assessment_title, teacher_comment')
+              .eq('student_id', Number(targetStDbId))
+              .eq('subject_id', Number(activeCell.subject.id))
+              .eq('session', selectedSession)
+              .ilike('term', `%${selectedTerm}%`)
+              .eq('assessment_type', 'CA');
+
+            if (Array.isArray(existingRows) && existingRows.length > 0) {
+              const samePeriodIds = existingRows
+                .filter((r: any) => detectAssessmentExamPeriod({ assessmentTitle: r.assessment_title, teacherComment: r.teacher_comment }) === effectiveExamPeriod)
+                .map((r: any) => r.id)
+                .filter(Boolean);
+              if (samePeriodIds.length > 0) {
+                await supabase.from('assessments').delete().in('id', samePeriodIds);
+              }
+            }
+
             await supabase.from('assessments').insert({
               student_id: Number(targetStDbId),
               subject_id: Number(activeCell.subject.id),
@@ -1320,6 +1342,7 @@ export const ClassBroadsheet: React.FC = () => {
           maxScore: 60,
           session: selectedSession,
           term: selectedTerm,
+          examPeriod: effectiveExamPeriod,
           teacherComment: `[Period: ${effectiveExamPeriod}] Recorded via Broadsheet for ${activeCell.subject.name}`,
         };
 
@@ -1345,7 +1368,7 @@ export const ClassBroadsheet: React.FC = () => {
           }
         }
 
-        // Direct Supabase cloud persistence safeguard
+        // Direct Supabase cloud persistence safeguard (delete only same examPeriod rows before insert)
         try {
           let targetStDbId = activeCell.student.id;
           if (isNaN(Number(targetStDbId)) || Number(targetStDbId) > 2147483647) {
@@ -1358,6 +1381,25 @@ export const ClassBroadsheet: React.FC = () => {
           }
 
           if (targetStDbId && !isNaN(Number(targetStDbId))) {
+            const { data: existingRows } = await supabase
+              .from('assessments')
+              .select('id, assessment_title, teacher_comment')
+              .eq('student_id', Number(targetStDbId))
+              .eq('subject_id', Number(activeCell.subject.id))
+              .eq('session', selectedSession)
+              .ilike('term', `%${selectedTerm}%`)
+              .eq('assessment_type', 'Examination');
+
+            if (Array.isArray(existingRows) && existingRows.length > 0) {
+              const samePeriodIds = existingRows
+                .filter((r: any) => detectAssessmentExamPeriod({ assessmentTitle: r.assessment_title, teacherComment: r.teacher_comment }) === effectiveExamPeriod)
+                .map((r: any) => r.id)
+                .filter(Boolean);
+              if (samePeriodIds.length > 0) {
+                await supabase.from('assessments').delete().in('id', samePeriodIds);
+              }
+            }
+
             await supabase.from('assessments').insert({
               student_id: Number(targetStDbId),
               subject_id: Number(activeCell.subject.id),
@@ -1386,7 +1428,7 @@ export const ClassBroadsheet: React.FC = () => {
               Number(l.subjectId) === activeCell.subject.id &&
               l.term === selectedTerm &&
               l.session === selectedSession &&
-              l.examPeriod === effectiveExamPeriod
+              (l.examPeriod || 'terminal') === effectiveExamPeriod
             )
         );
 
@@ -1481,6 +1523,11 @@ export const ClassBroadsheet: React.FC = () => {
             enteredSubjectsCount: count,
             averageScore: newAvg,
             cgpa,
+            previousGpa: cumulativeCgpaRes.previousGpa,
+            firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
+            terminalGpa: cumulativeCgpaRes.terminalGpa,
+            currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
+            formulaBreakdown: cumulativeCgpaRes.formulaBreakdown,
             standing,
             gradeBadge,
             totalUnits,
@@ -1532,7 +1579,7 @@ export const ClassBroadsheet: React.FC = () => {
   // Delete / clear a score cell
   const handleDeleteCellScore = async () => {
     if (!activeCell) return;
-    if (!window.confirm(`Clear scores for ${activeCell.student.firstName} in ${activeCell.subject.name}?`)) return;
+    if (!window.confirm(`Clear ${effectiveExamPeriod === 'first-half' ? 'First Half' : 'Terminal'} scores for ${activeCell.student.firstName} in ${activeCell.subject.name}?`)) return;
 
     setInputSaving(true);
     try {
@@ -1568,15 +1615,6 @@ export const ClassBroadsheet: React.FC = () => {
         }).catch(() => {});
       }
 
-      // Also call query score deletion to guarantee clean state on server
-      await fetch(
-        `/api/scores?studentId=${encodeURIComponent(String(activeCell.student.id))}&subjectId=${activeCell.subject.id}&term=${encodeURIComponent(selectedTerm)}&session=${encodeURIComponent(selectedSession)}`,
-        {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${authToken}` },
-        }
-      ).catch(() => {});
-
       // Record deleted IDs in fis_deleted_score_ids_v1 so the deleted score never returns
       try {
         const deletedRaw = localStorage.getItem('fis_deleted_score_ids_v1');
@@ -1584,12 +1622,10 @@ export const ClassBroadsheet: React.FC = () => {
         if (activeCell.testId) deletedIds.add(String(activeCell.testId));
         if (activeCell.examId) deletedIds.add(String(activeCell.examId));
         if (activeCell.generalId) deletedIds.add(String(activeCell.generalId));
-        deletedIds.add(`key_${activeCell.student.id}_${activeCell.subject.id}`);
-        deletedIds.add(`key_${activeCell.student.studentId}_${activeCell.subject.id}`);
         localStorage.setItem('fis_deleted_score_ids_v1', JSON.stringify([...deletedIds]));
       } catch (_) {}
 
-      // Remove from localStorage broadsheet cache
+      // Remove from localStorage broadsheet cache for this period only
       try {
         const cached = localStorage.getItem('fis_broadsheet_scores_v2');
         if (cached) {
@@ -1601,7 +1637,7 @@ export const ClassBroadsheet: React.FC = () => {
                 Number(l.subjectId) === activeCell.subject.id &&
                 l.term === selectedTerm &&
                 l.session === selectedSession &&
-                l.examPeriod === effectiveExamPeriod
+                (l.examPeriod || 'terminal') === effectiveExamPeriod
               )
           );
           localStorage.setItem('fis_broadsheet_scores_v2', JSON.stringify(filtered));
@@ -1669,6 +1705,11 @@ export const ClassBroadsheet: React.FC = () => {
             enteredSubjectsCount: count,
             averageScore: newAvg,
             cgpa,
+            previousGpa: cumulativeCgpaRes.previousGpa,
+            firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
+            terminalGpa: cumulativeCgpaRes.terminalGpa,
+            currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
+            formulaBreakdown: cumulativeCgpaRes.formulaBreakdown,
             standing,
             gradeBadge,
             totalUnits,
@@ -2623,23 +2664,32 @@ export const ClassBroadsheet: React.FC = () => {
 
         <div>
           <label className="block text-[11px] font-medium text-slate-400 mb-1">
-            Exam Period {isSecondary ? '(Secondary School)' : '(Primary / Lower Class)'}
+            Examination Score View (Click to Switch)
           </label>
-          {isSecondary ? (
-            <select
-              value={examPeriod}
-              onChange={(e) => setExamPeriod(e.target.value as any)}
-              className="w-full bg-slate-900 border border-amber-500/50 text-amber-300 font-bold rounded-xl px-3 py-2 text-xs focus:outline-none"
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-700">
+            <button
+              type="button"
+              onClick={() => setExamPeriod('first-half')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
+                examPeriod === 'first-half'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
             >
-              <option value="first-half">1st Half Exam (6th Week) — CA (40) + Exam (60) = 100</option>
-              <option value="terminal">Terminal Exam — CA (40) + Exam (60) = 100</option>
-            </select>
-          ) : (
-            <div className="w-full bg-slate-900/80 border border-emerald-500/30 text-emerald-300 rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-between">
-              <span>Terminal Exam (Once a term)</span>
-              <span className="text-[10px] text-slate-400 font-mono">CA (40) + Exam (60) = 100</span>
-            </div>
-          )}
+              <span>First Half Score</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExamPeriod('terminal')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
+                examPeriod === 'terminal'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+            >
+              <span>Terminal Score</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -3862,12 +3912,37 @@ export const ClassBroadsheet: React.FC = () => {
                   </span>
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {selectedTerm} • {selectedSession} • {isSecondary ? (effectiveExamPeriod === 'first-half' ? 'First Half (6th Week) Exam' : 'Terminal Exam') : 'Terminal Exam'} • Fits strictly 1 page each
+                  {selectedTerm} • {selectedSession} • {effectiveExamPeriod === 'first-half' ? 'First Half (6th Week) Exam' : 'Terminal Exam'} • Fits strictly 1 page each
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setExamPeriod('first-half')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    examPeriod === 'first-half'
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  First Half Score
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExamPeriod('terminal')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    examPeriod === 'terminal'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  Terminal Score
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -3903,7 +3978,15 @@ export const ClassBroadsheet: React.FC = () => {
       {/* ======================================================== */}
       {/* SINGLE SCHOLAR REPORT CARD MODAL / ONE-BY-ONE PRINT VIEW */}
       {/* ======================================================== */}
-      {selectedSingleStudentCard && (
+      {selectedSingleStudentCard && (() => {
+        const liveSingleStudentRow =
+          broadsheetRows.find(
+            (r) =>
+              String(r.student.id) === String(selectedSingleStudentCard.student.id) ||
+              (r.student.studentId && r.student.studentId === selectedSingleStudentCard.student.studentId)
+          ) || selectedSingleStudentCard;
+
+        return (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md p-2 sm:p-6 print:static print:p-0 print:m-0 print:bg-white print:overflow-visible">
           {/* Print Stylesheet for Single Report Card: Portrait, 1 page */}
           <style dangerouslySetInnerHTML={{
@@ -3949,18 +4032,43 @@ export const ClassBroadsheet: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <span>Official Report Card — {selectedSingleStudentCard.student.firstName} {selectedSingleStudentCard.student.surname}</span>
+                  <span>Official Report Card — {liveSingleStudentRow.student.firstName} {liveSingleStudentRow.student.surname}</span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
-                    {selectedSingleStudentCard.student.studentId || selectedSingleStudentCard.student.id}
+                    {liveSingleStudentRow.student.studentId || liveSingleStudentRow.student.id}
                   </span>
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  {selectedClass} • {selectedTerm} • {selectedSession} • One-by-One Print Mode (Fits 1 Page)
+                  {selectedClass} • {selectedTerm} • {selectedSession} • {effectiveExamPeriod === 'first-half' ? 'First Half Exam' : 'Terminal Exam'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setExamPeriod('first-half')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    examPeriod === 'first-half'
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  First Half Score
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExamPeriod('terminal')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    examPeriod === 'terminal'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  Terminal Score
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -3972,7 +4080,7 @@ export const ClassBroadsheet: React.FC = () => {
               {(canEditTeacherComment || canEditPrincipalComment) && (
                 <button
                   type="button"
-                  onClick={() => handleOpenCommentModal(selectedSingleStudentCard.student)}
+                  onClick={() => handleOpenCommentModal(liveSingleStudentRow.student)}
                   className="px-3.5 py-2.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                   title="Edit official scholar comments"
                 >
@@ -4004,10 +4112,11 @@ export const ClassBroadsheet: React.FC = () => {
 
           {/* The Single Scholar Report Card Sheet */}
           <div className="max-w-4xl mx-auto print:max-w-none">
-            {renderOfficialReportCard(selectedSingleStudentCard, 'single')}
+            {renderOfficialReportCard(liveSingleStudentRow, 'single')}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Dedicated Comment Modal for Class Teacher & Principal */}
       {commentModalOpen && commentTargetStudent && (
