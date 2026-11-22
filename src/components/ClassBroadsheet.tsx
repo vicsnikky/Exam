@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { FIS_LOGOS } from '../constants/branding.ts';
 import {
@@ -241,6 +241,18 @@ export const ClassBroadsheet: React.FC = () => {
   const [selectedTerm, setSelectedTerm] = useState<string>('First Term');
   const [selectedSession, setSelectedSession] = useState<string>('2026/2027');
   const [examPeriod, setExamPeriod] = useState<'first-half' | 'terminal'>('terminal');
+  const pendingPrintPeriodRef = useRef<'first-half' | 'terminal' | null>(null);
+
+  const triggerPrintForPeriod = (targetPeriod: 'first-half' | 'terminal') => {
+    if (examPeriod === targetPeriod && !loading) {
+      setTimeout(() => {
+        window.print();
+      }, 120);
+      return;
+    }
+    pendingPrintPeriodRef.current = targetPeriod;
+    setExamPeriod(targetPeriod);
+  };
 
   // Roster & Subjects
   const [classStudents, setClassStudents] = useState<Student[]>([]);
@@ -1133,6 +1145,10 @@ export const ClassBroadsheet: React.FC = () => {
           enteredSubjectsCount: countedSubjects,
           averageScore: avg,
           cgpa,
+          previousGpa: cumulativeCgpaRes.previousGpa,
+          firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
+          terminalGpa: cumulativeCgpaRes.terminalGpa,
+          currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
           standing,
           gradeBadge,
           totalUnits,
@@ -1154,6 +1170,12 @@ export const ClassBroadsheet: React.FC = () => {
       });
 
       setBroadsheetRows(rows);
+      if (pendingPrintPeriodRef.current === effectiveExamPeriod) {
+        pendingPrintPeriodRef.current = null;
+        setTimeout(() => {
+          window.print();
+        }, 180);
+      }
     } catch (err: any) {
       console.error('Failed to load broadsheet:', err);
       setStatusMsg({ type: 'error', text: err.message || 'Failed to fetch broadsheet data' });
@@ -2279,52 +2301,115 @@ export const ClassBroadsheet: React.FC = () => {
         })()}
 
         {/* 3. Details Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-3.5 bg-slate-100 rounded-2xl border border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:text-[8px] print:rounded-lg">
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Scholar Name</span>
-            <strong className="text-black text-xs print:text-[9px]">{row.student.firstName} {row.student.surname}</strong>
+        {effectiveExamPeriod === 'first-half' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-3.5 bg-slate-100 rounded-2xl border border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:text-[8px] print:rounded-lg">
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Scholar Name</span>
+              <strong className="text-black text-xs print:text-[9px]">{row.student.firstName} {row.student.surname}</strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class</span>
+              <strong className="text-black text-xs print:text-[9px] font-bold">{selectedClass}</strong>
+            </div>
+            <div className="col-span-2">
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Guidance Detail (Parent / Guardian)</span>
+              <strong className="text-black text-xs print:text-[9px] truncate block">
+                {row.student.parentName || 'Parent / Guardian on File'}{' '}
+                {row.student.parentPhone ? `• Contact: ${row.student.parentPhone}` : ''}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Term Recorded</span>
+              <strong className="text-black text-xs print:text-[9px]">
+                {selectedTerm} (First Half)
+              </strong>
+            </div>
+            <div className="bg-amber-50/70 print:bg-white p-1.5 print:p-0.5 rounded border border-amber-300 print:border-slate-400">
+              <span className="text-amber-800 print:text-black block text-[9px] print:text-[7.5px] uppercase font-bold">First Half GPA</span>
+              <strong className="text-amber-900 print:text-black font-mono font-black text-xs print:text-[9px]">
+                {`${(row.firstHalfGpa ?? row.currentPeriodGpa ?? row.cgpa ?? 0).toFixed(2)} / 5.00`}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Average (100)</span>
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
+                {row.averageScore}% (100)
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Rank / Position</span>
+              <strong className="text-black font-mono font-black text-xs print:text-[9px]">
+                #{row.rank || '-'} of {broadsheetRows.length}
+              </strong>
+            </div>
           </div>
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class</span>
-            <strong className="text-black text-xs print:text-[9px] font-bold">{selectedClass}</strong>
-          </div>
-          <div className="col-span-2">
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Guidance Detail (Parent / Guardian)</span>
-            <strong className="text-black text-xs print:text-[9px] truncate block">
-              {row.student.parentName || 'Parent / Guardian on File'}{' '}
-              {row.student.parentPhone ? `• Contact: ${row.student.parentPhone}` : ''}
-            </strong>
-          </div>
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Term Recorded</span>
-            <strong className="text-black text-xs print:text-[9px]">
-              {selectedTerm} ({isSecondary ? (effectiveExamPeriod === 'first-half' ? 'First Half' : 'Terminal') : 'Terminal'})
-            </strong>
-          </div>
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Cumulative GPA (CGPA)</span>
-            <strong className="text-emerald-900 font-mono font-black text-xs print:text-[9px]">
-              {`${(row.cgpa || 0).toFixed(2)} / 5.00`}
-            </strong>
-            {row.cgpaScopeLabel && (
-              <span className="text-[8.5px] print:text-[6.5px] text-slate-500 block font-normal leading-tight">
-                ({row.cgpaScopeLabel})
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-3.5 bg-slate-100 rounded-2xl border border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:text-[8px] print:rounded-lg">
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Scholar Name</span>
+              <strong className="text-black text-xs print:text-[9px]">{row.student.firstName} {row.student.surname}</strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class</span>
+              <strong className="text-black text-xs print:text-[9px] font-bold">{selectedClass}</strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Term Recorded</span>
+              <strong className="text-black text-xs print:text-[9px]">
+                {selectedTerm} (Terminal)
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Average & Rank</span>
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
+                {row.averageScore}% • #{row.rank || '-'} of {broadsheetRows.length}
+              </strong>
+            </div>
+
+            {/* Row 2: Previous GPA | First Half GPA | Terminal GPA | Cumulative GPA (CGPA) */}
+            <div className="bg-white/80 p-1.5 print:p-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
+                Previous GPA
               </span>
-            )}
+              <strong className="text-slate-900 font-mono font-black text-xs print:text-[9px]">
+                {row.previousGpa !== null && row.previousGpa !== undefined
+                  ? `${row.previousGpa.toFixed(2)} / 5.00`
+                  : 'N/A'}
+              </strong>
+            </div>
+
+            <div className="bg-white/80 p-1.5 print:p-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
+                First Half GPA
+              </span>
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
+                {row.firstHalfGpa !== null && row.firstHalfGpa !== undefined
+                  ? `${row.firstHalfGpa.toFixed(2)} / 5.00`
+                  : 'N/A'}
+              </strong>
+            </div>
+
+            <div className="bg-white/80 p-1.5 print:p-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
+                Terminal GPA
+              </span>
+              <strong className="text-blue-900 font-mono font-black text-xs print:text-[9px]">
+                {row.terminalGpa !== null && row.terminalGpa !== undefined
+                  ? `${row.terminalGpa.toFixed(2)} / 5.00`
+                  : `${(row.currentPeriodGpa ?? row.cgpa ?? 0).toFixed(2)} / 5.00`}
+              </strong>
+            </div>
+
+            <div className="bg-emerald-50 print:bg-white p-1.5 print:p-0.5 rounded border border-emerald-400 print:border-black">
+              <span className="text-emerald-800 print:text-black block text-[8.5px] print:text-[7px] uppercase font-black">
+                Cumulative GPA (CGPA)
+              </span>
+              <strong className="text-emerald-900 print:text-black font-mono font-black text-xs print:text-[9.5px]">
+                {`${(row.cgpa || 0).toFixed(2)} / 5.00`}
+              </strong>
+            </div>
           </div>
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Average (100)</span>
-            <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
-              {row.averageScore}% (100)
-            </strong>
-          </div>
-          <div>
-            <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Rank / Position</span>
-            <strong className="text-black font-mono font-black text-xs print:text-[9px]">
-              #{row.rank || '-'} of {broadsheetRows.length}
-            </strong>
-          </div>
-        </div>
+        )}
 
         {/* 4. Academic Scores Table (Accommodates up to 20 subjects smoothly) */}
         <div className="my-4 overflow-x-auto print:my-1">
@@ -2790,7 +2875,7 @@ export const ClassBroadsheet: React.FC = () => {
                         TQP
                       </th>
                       <th className="py-3 px-3 text-center min-w-[95px] text-emerald-400 font-black bg-slate-900/80 border-r border-slate-700">
-                        CGPA (5.0)
+                        {effectiveExamPeriod === 'first-half' ? 'First Half GPA (5.0)' : 'CGPA (5.0)'}
                       </th>
                       <th className="py-3 px-3 text-center min-w-[120px] text-amber-300 font-bold bg-slate-900/80">
                         Standing
@@ -3002,12 +3087,15 @@ export const ClassBroadsheet: React.FC = () => {
                             {row.totalQualityPoints ? row.totalQualityPoints.toFixed(1) : '-'}
                           </td>
                           <td className="py-2.5 px-3 text-center font-mono font-black text-emerald-400 text-sm bg-slate-900/40 border-r border-slate-700">
-                            <div>{row.cgpa !== undefined ? `${row.cgpa.toFixed(2)}` : '-'}</div>
-                            {row.cgpaScopeLabel && (
-                              <div className="text-[9px] font-sans font-normal text-slate-400 truncate max-w-[90px] mx-auto">
-                                {row.cgpaScopeLabel}
-                              </div>
-                            )}
+                            <div>
+                              {effectiveExamPeriod === 'first-half'
+                                ? (row.firstHalfGpa ?? row.currentPeriodGpa ?? row.cgpa) !== undefined
+                                  ? `${(row.firstHalfGpa ?? row.currentPeriodGpa ?? row.cgpa ?? 0).toFixed(2)}`
+                                  : '-'
+                                : row.cgpa !== undefined
+                                ? `${row.cgpa.toFixed(2)}`
+                                : '-'}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-center text-xs font-semibold text-slate-200">
                             {row.enteredSubjectsCount > 0 ? (
@@ -3120,13 +3208,20 @@ export const ClassBroadsheet: React.FC = () => {
             </span>
             {isSenior ? (
               <span>
-                Class Mean CGPA:{' '}
+                {effectiveExamPeriod === 'first-half' ? 'Class Mean First Half GPA:' : 'Class Mean CGPA:'}{' '}
                 <strong className="text-emerald-400 font-mono">
                   {broadsheetRows.filter((r) => r.enteredSubjectsCount > 0).length > 0
                     ? (
                         broadsheetRows
                           .filter((r) => r.enteredSubjectsCount > 0)
-                          .reduce((acc, r) => acc + (r.cgpa || 0), 0) /
+                          .reduce(
+                            (acc, r) =>
+                              acc +
+                              (effectiveExamPeriod === 'first-half'
+                                ? r.firstHalfGpa ?? r.currentPeriodGpa ?? r.cgpa ?? 0
+                                : r.cgpa || 0),
+                            0
+                          ) /
                         broadsheetRows.filter((r) => r.enteredSubjectsCount > 0).length
                       ).toFixed(2)
                     : '0.00'}{' '}
@@ -3945,11 +4040,19 @@ export const ClassBroadsheet: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
+                onClick={() => triggerPrintForPeriod('first-half')}
+                className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-amber-950/50 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-slate-950" />
+                Print First Half Result ({broadsheetRows.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerPrintForPeriod('terminal')}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
               >
                 <Printer className="w-4 h-4 text-amber-300" />
-                Print All ({broadsheetRows.length}) Report Cards
+                Print Terminal Result ({broadsheetRows.length})
               </button>
               <button
                 type="button"
@@ -4071,11 +4174,19 @@ export const ClassBroadsheet: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
+                onClick={() => triggerPrintForPeriod('first-half')}
+                className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-amber-950/50 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-slate-950" />
+                Print First Half Result
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerPrintForPeriod('terminal')}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
               >
                 <Printer className="w-4 h-4 text-amber-300" />
-                Print This Report Card
+                Print Terminal Result
               </button>
               {(canEditTeacherComment || canEditPrincipalComment) && (
                 <button
