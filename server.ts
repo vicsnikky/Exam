@@ -1132,8 +1132,145 @@ app.get('/api/students', authenticate, async (req: AuthRequest, res) => {
   }
 });
 
-// In-memory attendance storage for fast teacher updates and persistence across sessions
+// In-memory attendance & resumption date storage + PostgreSQL persistence
 const inMemoryAttendance: Record<string, any> = {};
+const inMemoryResumptionDates: Record<string, string> = {};
+
+let extrasTablesPromise: Promise<void> | null = null;
+async function ensureRuntimeExtrasTables() {
+  if (!extrasTablesPromise) {
+    extrasTablesPromise = (async () => {
+      try {
+        const p = createPool();
+        await p.query(`
+          CREATE TABLE IF NOT EXISTS student_attendance (
+            student_key TEXT PRIMARY KEY,
+            student_number TEXT,
+            times_opened INTEGER NOT NULL DEFAULT 115,
+            times_present INTEGER NOT NULL DEFAULT 110,
+            times_absent INTEGER NOT NULL DEFAULT 5,
+            rate NUMERIC(5, 1) NOT NULL DEFAULT 95.7,
+            session TEXT DEFAULT '2026/2027',
+            term TEXT DEFAULT 'First Term',
+            updated_by TEXT,
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+          );
+        `);
+        await p.query(`
+          CREATE TABLE IF NOT EXISTS school_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL DEFAULT '',
+            updated_by TEXT,
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+          );
+        `);
+      } catch (e) {
+        console.warn('Runtime extras table creation warning:', e);
+        extrasTablesPromise = null;
+      }
+    })();
+  }
+  return extrasTablesPromise;
+}
+
+async function getSavedAttendanceForStudent(keys: string[]): Promise<any | null> {
+  const cleanKeys = Array.from(new Set(keys.map((k) => String(k || '').toUpperCase().trim()).filter(Boolean)));
+  for (const k of cleanKeys) {
+    if (inMemoryAttendance[k]) {
+      return { ...inMemoryAttendance[k], isDefault: false };
+    }
+  }
+  try {
+    await ensureRuntimeExtrasTables();
+    const p = createPool();
+    const res = await p.query(
+      `SELECT student_key, student_number, times_opened, times_present, times_absent, rate, session, term, updated_by, updated_at
+       FROM student_attendance
+       WHERE student_key = ANY($1::text[])
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+      [cleanKeys]
+    );
+    if (res.rows.length > 0) {
+      const r = res.rows[0];
+      const mapped = {
+        studentId: r.student_key,
+        studentNumber: r.student_number || r.student_key,
+        timesOpened: Number(r.times_opened),
+        timesPresent: Number(r.times_present),
+        timesAbsent: Number(r.times_absent),
+        rate: Number(r.rate),
+        session: r.session || '2026/2027',
+        term: r.term || 'First Term',
+        updatedBy: r.updated_by || 'Faculty',
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+        isDefault: false,
+      };
+      for (const k of cleanKeys) {
+        inMemoryAttendance[k] = mapped;
+      }
+      return mapped;
+    }
+  } catch (_) {}
+  return null;
+}
+
+// Resumption Date Settings API (Terminal result card & portal header)
+app.get('/api/school-settings/resumption', authenticate, async (req: AuthRequest, res) => {
+  try {
+    const session = String(req.query.session || '2026/2027').trim();
+    const term = String(req.query.term || 'First Term').trim();
+    const key = `resumption::${session}::${term}`.toLowerCase();
+
+    if (inMemoryResumptionDates[key] !== undefined) {
+      return res.json({ success: true, session, term, resumptionDate: inMemoryResumptionDates[key] });
+    }
+
+    await ensureRuntimeExtrasTables();
+    const p = createPool();
+    const qRes = await p.query(
+      `SELECT setting_value FROM school_settings WHERE setting_key = $1 LIMIT 1`,
+      [key]
+    );
+    const val = qRes.rows[0]?.setting_value || '';
+    if (val) inMemoryResumptionDates[key] = val;
+    return res.json({ success: true, session, term, resumptionDate: val });
+  } catch (err: any) {
+    return res.json({ success: true, resumptionDate: '' });
+  }
+});
+
+app.post('/api/school-settings/resumption', authenticate, async (req: AuthRequest, res) => {
+  try {
+    if (req.appUser?.role === 'student' || req.appUser?.role === 'bursar') {
+      return res.status(403).json({ error: 'Permission denied. Faculty or administrative staff only.' });
+    }
+    const session = String(req.body.session || '2026/2027').trim();
+    const term = String(req.body.term || 'First Term').trim();
+    const resumptionDate = String(req.body.resumptionDate || '').trim();
+    const key = `resumption::${session}::${term}`.toLowerCase();
+
+    inMemoryResumptionDates[key] = resumptionDate;
+
+    try {
+      await ensureRuntimeExtrasTables();
+      const p = createPool();
+      const actor = `${req.appUser?.firstName || 'Admin'} ${req.appUser?.lastName || ''}`.trim();
+      await p.query(
+        `INSERT INTO school_settings (setting_key, setting_value, updated_by, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+        [key, resumptionDate, actor]
+      );
+    } catch (e) {
+      console.warn('Error persisting resumption date:', e);
+    }
+
+    return res.json({ success: true, session, term, resumptionDate });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to save resumption date' });
+  }
+});
 
 // Single Student Profile & Academic History
 app.get('/api/students/:id', authenticate, async (req: AuthRequest, res) => {
@@ -1202,15 +1339,17 @@ app.get('/api/students/:id', authenticate, async (req: AuthRequest, res) => {
       subjectMap[a.subjectName].push(a);
     });
 
-    // Attendance records lookup
+    // Attendance records lookup (DB + in-memory cache; flag isDefault when not explicitly saved)
     const cleanLookupKey = String(student.studentId || student.id).toUpperCase().trim();
-    const studentAttendance = inMemoryAttendance[cleanLookupKey] || inMemoryAttendance[String(student.id)] || {
+    const savedAtt = await getSavedAttendanceForStudent([cleanLookupKey, String(student.id)]);
+    const studentAttendance = savedAtt || {
       timesOpened: 115,
       timesPresent: 110,
       timesAbsent: 5,
       rate: 95.7,
       session: student.session || '2026/2027',
       term: 'First Term',
+      isDefault: true,
     };
 
     let studentPhoto = (student as any).photoUrl || null;
@@ -1254,13 +1393,15 @@ app.get('/api/students/:id', authenticate, async (req: AuthRequest, res) => {
 app.get('/api/students/:id/attendance', authenticate, async (req: AuthRequest, res) => {
   try {
     const rawId = String(req.params.id || '').toUpperCase().trim();
-    const record = inMemoryAttendance[rawId] || {
+    const savedAtt = await getSavedAttendanceForStudent([rawId]);
+    const record = savedAtt || {
       timesOpened: 115,
       timesPresent: 110,
       timesAbsent: 5,
       rate: 95.7,
       session: '2026/2027',
       term: 'First Term',
+      isDefault: true,
     };
     return res.json({ success: true, attendance: record });
   } catch (err: any) {
@@ -1294,11 +1435,12 @@ app.post('/api/students/:id/attendance', authenticate, async (req: AuthRequest, 
       term: (term || 'First Term').trim(),
       updatedBy: `${req.appUser?.firstName || 'Faculty'} ${req.appUser?.lastName || 'Teacher'}`,
       updatedAt: new Date().toISOString(),
+      isDefault: false,
     };
 
-    inMemoryAttendance[rawId] = record;
+    const keysToStore = new Set<string>([rawId]);
     if (studentNumber) {
-      inMemoryAttendance[String(studentNumber).toUpperCase().trim()] = record;
+      keysToStore.add(String(studentNumber).toUpperCase().trim());
     }
 
     // Also cross-link numeric id and studentId admission number in database
@@ -1313,12 +1455,41 @@ app.post('/api/students/:id/attendance', authenticate, async (req: AuthRequest, 
         if (found.length > 0) stMatch = found[0];
       }
       if (stMatch) {
-        inMemoryAttendance[String(stMatch.id)] = record;
+        keysToStore.add(String(stMatch.id));
         if (stMatch.studentId) {
-          inMemoryAttendance[String(stMatch.studentId).toUpperCase().trim()] = record;
+          keysToStore.add(String(stMatch.studentId).toUpperCase().trim());
         }
       }
     } catch (_) {}
+
+    for (const k of keysToStore) {
+      inMemoryAttendance[k] = record;
+    }
+
+    // Persist in PostgreSQL student_attendance table across restarts
+    try {
+      await ensureRuntimeExtrasTables();
+      const p = createPool();
+      for (const k of keysToStore) {
+        await p.query(
+          `INSERT INTO student_attendance (student_key, student_number, times_opened, times_present, times_absent, rate, session, term, updated_by, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+           ON CONFLICT (student_key) DO UPDATE SET
+             student_number = EXCLUDED.student_number,
+             times_opened = EXCLUDED.times_opened,
+             times_present = EXCLUDED.times_present,
+             times_absent = EXCLUDED.times_absent,
+             rate = EXCLUDED.rate,
+             session = EXCLUDED.session,
+             term = EXCLUDED.term,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()`,
+          [k, record.studentNumber, opened, present, absent, rate, record.session, record.term, record.updatedBy]
+        );
+      }
+    } catch (dbAttErr) {
+      console.warn('Error persisting attendance to DB:', dbAttErr);
+    }
 
     try {
       await db.insert(auditLogs).values({
@@ -4498,14 +4669,55 @@ app.get('/api/broadsheet/class', authenticate, async (req: AuthRequest, res) => 
         )
       );
 
+    // Load all saved attendance from DB in one batch query for classStudents
+    const attKeys = classStudents.flatMap((st) => [
+      String(st.studentId || '').toUpperCase().trim(),
+      String(st.id),
+    ]).filter(Boolean);
+    const dbAttendanceMap: Record<string, any> = {};
+    if (attKeys.length > 0) {
+      try {
+        await ensureRuntimeExtrasTables();
+        const p = createPool();
+        const attRes = await p.query(
+          `SELECT student_key, student_number, times_opened, times_present, times_absent, rate, session, term, updated_by, updated_at
+           FROM student_attendance
+           WHERE student_key = ANY($1::text[])`,
+          [attKeys]
+        );
+        for (const r of attRes.rows) {
+          const mapped = {
+            studentId: r.student_key,
+            studentNumber: r.student_number || r.student_key,
+            timesOpened: Number(r.times_opened),
+            timesPresent: Number(r.times_present),
+            timesAbsent: Number(r.times_absent),
+            rate: Number(r.rate),
+            session: r.session || session,
+            term: r.term || term,
+            updatedBy: r.updated_by || 'Faculty',
+            updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+            isDefault: false,
+          };
+          dbAttendanceMap[String(r.student_key).toUpperCase().trim()] = mapped;
+          inMemoryAttendance[String(r.student_key).toUpperCase().trim()] = mapped;
+        }
+      } catch (_) {}
+    }
+
     const studentsWithAttendance = classStudents.map((st) => {
       const cleanKey = String(st.studentId || st.id).toUpperCase().trim();
-      const att = inMemoryAttendance[cleanKey] || inMemoryAttendance[String(st.id)] || {
-        timesOpened: 115,
-        timesPresent: 110,
-        timesAbsent: 5,
-        rate: 95.7,
-      };
+      const att =
+        inMemoryAttendance[cleanKey] ||
+        inMemoryAttendance[String(st.id)] ||
+        dbAttendanceMap[cleanKey] ||
+        dbAttendanceMap[String(st.id)] || {
+          timesOpened: 115,
+          timesPresent: 110,
+          timesAbsent: 5,
+          rate: 95.7,
+          isDefault: true,
+        };
       return {
         ...st,
         attendance: att,

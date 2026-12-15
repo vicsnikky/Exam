@@ -31,6 +31,7 @@ import {
   FileText,
   MessageSquare,
   User,
+  ExternalLink,
 } from 'lucide-react';
 import {
   SCHOOL_CLASSES,
@@ -45,6 +46,7 @@ import {
   getStageScopeLabel,
   computeCumulativeCgpaForStudent,
   detectAssessmentExamPeriod,
+  formatStudentFullName,
 } from '../constants/classes.ts';
 import { Subject, Student } from '../types/index.ts';
 import { fetchAllSubjectsUnified } from '../lib/subjectStore.ts';
@@ -61,6 +63,7 @@ import {
   fetchClassAssessmentsFromSupabase,
 } from '../lib/schoolStore.ts';
 import { EditStudentModal } from './EditStudentModal.tsx';
+import { OfficialStampSignature } from './OfficialStampSignature.tsx';
 import { supabase } from '../supabaseConfig.ts';
 
 export { isSecondaryClass };
@@ -159,7 +162,7 @@ export function isSameAcademicSubject(
   return false;
 }
 
-// Grade calculation helper
+// Grade calculation helper (Scores 40 and below are F9 - POOR PERFORMANCE)
 export function calculateSubjectGrade(totalScore: number): string {
   if (totalScore >= 75) return 'A1';
   if (totalScore >= 70) return 'B2';
@@ -168,7 +171,7 @@ export function calculateSubjectGrade(totalScore: number): string {
   if (totalScore >= 55) return 'C5';
   if (totalScore >= 50) return 'C6';
   if (totalScore >= 45) return 'D7';
-  if (totalScore >= 40) return 'E8';
+  if (totalScore > 40) return 'E8';
   return 'F9';
 }
 
@@ -287,6 +290,9 @@ export const ClassBroadsheet: React.FC = () => {
     firstHalfGpa?: number | null;
     terminalGpa?: number | null;
     currentPeriodGpa?: number;
+    firstHalfPercentage?: number | null;
+    terminalPercentage?: number | null;
+    cumulativePercentage?: number | null;
     formulaBreakdown?: string;
     totalUnits?: number;
     totalQualityPoints?: number;
@@ -301,6 +307,8 @@ export const ClassBroadsheet: React.FC = () => {
       rate: number;
       session?: string;
       term?: string;
+      updatedAt?: string;
+      isDefault?: boolean;
     };
   }
 
@@ -356,6 +364,12 @@ export const ClassBroadsheet: React.FC = () => {
   const [selectedSingleStudentCard, setSelectedSingleStudentCard] = useState<BroadsheetRow | null>(null);
   const [classTeacherRemarksMap, setClassTeacherRemarksMap] = useState<Record<string, string>>({});
   const [principalRemarksMap, setPrincipalRemarksMap] = useState<Record<string, string>>({});
+
+  // Resumption Date (Terminal result card only)
+  const [resumptionDate, setResumptionDate] = useState<string>('');
+  const [resumptionDraft, setResumptionDraft] = useState<string>('');
+  const [editingResumptionDate, setEditingResumptionDate] = useState<boolean>(false);
+  const [savingResumptionDate, setSavingResumptionDate] = useState<boolean>(false);
 
   // Dedicated Comment Editing Modal State (Class Teacher & Principal Comments)
   const [commentModalOpen, setCommentModalOpen] = useState(false);
@@ -657,7 +671,7 @@ export const ClassBroadsheet: React.FC = () => {
 
       setStatusMsg({
         type: 'success',
-        text: `Official comments updated successfully for ${commentTargetStudent.firstName} ${commentTargetStudent.surname}!`,
+        text: `Official comments updated successfully for ${formatStudentFullName(commentTargetStudent)}!`,
       });
       setCommentModalOpen(false);
     } catch (err: any) {
@@ -874,19 +888,34 @@ export const ClassBroadsheet: React.FC = () => {
         const cleanDbId = String(st.id || '').trim();
         const stFullName = `${st.firstName || ''} ${st.surname || ''}`.trim().toLowerCase();
 
-        // Resolve student attendance
-        const studentAttendance =
-          localAttendanceMap[cleanStId] ||
-          localAttendanceMap[cleanDbId] ||
-          backendAttendanceMap[cleanStId] ||
-          backendAttendanceMap[cleanDbId] || {
-            timesOpened: 115,
-            timesPresent: 110,
-            timesAbsent: 5,
-            rate: 95.7,
-            session: selectedSession,
-            term: selectedTerm,
-          };
+        // Resolve student attendance (compare timestamps & never let server isDefault overwrite saved local edits)
+        const localAtt = localAttendanceMap[cleanStId] || localAttendanceMap[cleanDbId] || null;
+        const serverAtt = backendAttendanceMap[cleanStId] || backendAttendanceMap[cleanDbId] || null;
+        const localExplicit = localAtt && localAtt.timesOpened !== undefined && !localAtt.isDefault;
+        const serverExplicit = serverAtt && serverAtt.timesOpened !== undefined && !serverAtt.isDefault;
+
+        let chosenAtt: any = null;
+        if (localExplicit && serverExplicit) {
+          const lTime = localAtt.updatedAt ? new Date(localAtt.updatedAt).getTime() : 0;
+          const sTime = serverAtt.updatedAt ? new Date(serverAtt.updatedAt).getTime() : 0;
+          chosenAtt = lTime >= sTime ? localAtt : serverAtt;
+        } else if (localExplicit) {
+          chosenAtt = localAtt;
+        } else if (serverExplicit) {
+          chosenAtt = serverAtt;
+        } else {
+          chosenAtt = localAtt || serverAtt;
+        }
+
+        const studentAttendance = chosenAtt || {
+          timesOpened: 115,
+          timesPresent: 110,
+          timesAbsent: 5,
+          rate: 95.7,
+          session: selectedSession,
+          term: selectedTerm,
+          isDefault: true,
+        };
 
         const cellMap: Record<number, SubjectScoreCell> = {};
         let totalSum = 0;
@@ -1149,6 +1178,9 @@ export const ClassBroadsheet: React.FC = () => {
           firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
           terminalGpa: cumulativeCgpaRes.terminalGpa,
           currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
+          firstHalfPercentage: cumulativeCgpaRes.firstHalfPercentage,
+          terminalPercentage: cumulativeCgpaRes.terminalPercentage,
+          cumulativePercentage: cumulativeCgpaRes.cumulativePercentage,
           standing,
           gradeBadge,
           totalUnits,
@@ -1202,6 +1234,90 @@ export const ClassBroadsheet: React.FC = () => {
       window.removeEventListener('storage', handleScoresChanged);
     };
   }, [selectedClass, selectedTerm, selectedSession, examPeriod]);
+
+  // Load & sync School Resumption Date (Terminal Result Card)
+  useEffect(() => {
+    const sess = selectedSession || '2026/2027';
+    const term = selectedTerm || 'First Term';
+    const key = `${sess}__${term}`.toLowerCase();
+
+    const loadResumption = async () => {
+      try {
+        const raw = localStorage.getItem('fis_resumption_dates_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed[key] !== undefined) {
+            setResumptionDate(parsed[key]);
+            setResumptionDraft(parsed[key]);
+          } else {
+            setResumptionDate('');
+            setResumptionDraft('');
+          }
+        }
+      } catch (_) {}
+
+      if (authToken) {
+        try {
+          const res = await fetch(
+            `/api/school-settings/resumption?session=${encodeURIComponent(sess)}&term=${encodeURIComponent(term)}`,
+            { headers: { Authorization: `Bearer ${authToken}` } }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data.resumptionDate === 'string' && data.resumptionDate.trim() !== '') {
+              setResumptionDate(data.resumptionDate);
+              setResumptionDraft(data.resumptionDate);
+              try {
+                const raw = localStorage.getItem('fis_resumption_dates_v1');
+                const map = raw ? JSON.parse(raw) : {};
+                map[key] = data.resumptionDate;
+                localStorage.setItem('fis_resumption_dates_v1', JSON.stringify(map));
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
+    };
+
+    loadResumption();
+
+    const handleResumptionEvent = () => loadResumption();
+    window.addEventListener('fis:resumption-updated', handleResumptionEvent);
+    return () => window.removeEventListener('fis:resumption-updated', handleResumptionEvent);
+  }, [selectedSession, selectedTerm, authToken]);
+
+  const handleSaveResumptionDate = async () => {
+    const sess = selectedSession || '2026/2027';
+    const term = selectedTerm || 'First Term';
+    const key = `${sess}__${term}`.toLowerCase();
+    const cleaned = resumptionDraft.trim();
+    setSavingResumptionDate(true);
+    try {
+      setResumptionDate(cleaned);
+      try {
+        const raw = localStorage.getItem('fis_resumption_dates_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        map[key] = cleaned;
+        localStorage.setItem('fis_resumption_dates_v1', JSON.stringify(map));
+      } catch (_) {}
+
+      await fetch('/api/school-settings/resumption', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ session: sess, term, resumptionDate: cleaned }),
+      });
+
+      window.dispatchEvent(new CustomEvent('fis:resumption-updated'));
+      setEditingResumptionDate(false);
+    } catch (_) {
+      setEditingResumptionDate(false);
+    } finally {
+      setSavingResumptionDate(false);
+    }
+  };
 
   // Handle click on score cell to open inline editor
   const handleOpenEditCell = (student: Student, subject: Subject, cell?: SubjectScoreCell) => {
@@ -1549,6 +1665,9 @@ export const ClassBroadsheet: React.FC = () => {
             firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
             terminalGpa: cumulativeCgpaRes.terminalGpa,
             currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
+            firstHalfPercentage: cumulativeCgpaRes.firstHalfPercentage,
+            terminalPercentage: cumulativeCgpaRes.terminalPercentage,
+            cumulativePercentage: cumulativeCgpaRes.cumulativePercentage,
             formulaBreakdown: cumulativeCgpaRes.formulaBreakdown,
             standing,
             gradeBadge,
@@ -1731,6 +1850,9 @@ export const ClassBroadsheet: React.FC = () => {
             firstHalfGpa: cumulativeCgpaRes.firstHalfGpa,
             terminalGpa: cumulativeCgpaRes.terminalGpa,
             currentPeriodGpa: cumulativeCgpaRes.currentPeriodGpa,
+            firstHalfPercentage: cumulativeCgpaRes.firstHalfPercentage,
+            terminalPercentage: cumulativeCgpaRes.terminalPercentage,
+            cumulativePercentage: cumulativeCgpaRes.cumulativePercentage,
             formulaBreakdown: cumulativeCgpaRes.formulaBreakdown,
             standing,
             gradeBadge,
@@ -1911,44 +2033,48 @@ export const ClassBroadsheet: React.FC = () => {
     try {
       const rawAtt = localStorage.getItem('fis_student_attendance_v1') || '{}';
       const attMap = JSON.parse(rawAtt);
+      const nowIso = new Date().toISOString();
 
-      for (const row of broadsheetRows) {
-        const currentPresent = Math.min(daysNum, row.attendance.timesPresent || 0);
-        const absent = Math.max(0, daysNum - currentPresent);
-        const rate = daysNum > 0 ? Math.round((currentPresent / daysNum) * 1000) / 10 : 0;
-        const newAtt = {
-          timesOpened: daysNum,
-          timesPresent: currentPresent,
-          timesAbsent: absent,
-          rate,
-          session: selectedSession,
-          term: selectedTerm,
-        };
+      await Promise.all(
+        broadsheetRows.map(async (row) => {
+          const currentPresent = Math.min(daysNum, row.attendance.timesPresent || 0);
+          const absent = Math.max(0, daysNum - currentPresent);
+          const rate = daysNum > 0 ? Math.round((currentPresent / daysNum) * 1000) / 10 : 0;
+          const newAtt = {
+            timesOpened: daysNum,
+            timesPresent: currentPresent,
+            timesAbsent: absent,
+            rate,
+            session: selectedSession,
+            term: selectedTerm,
+            updatedAt: nowIso,
+            isDefault: false,
+          };
 
-        const k1 = String(row.student.studentId || '').toUpperCase().trim();
-        const k2 = String(row.student.id || '').trim();
-        if (k1) attMap[k1] = newAtt;
-        if (k2) attMap[k2] = newAtt;
+          const k1 = String(row.student.studentId || '').toUpperCase().trim();
+          const k2 = String(row.student.id || '').trim();
+          if (k1) attMap[k1] = newAtt;
+          if (k2) attMap[k2] = newAtt;
 
-        // Post to backend
-        try {
-          const targetId = row.student.studentId || row.student.id;
-          fetch(`/api/students/${encodeURIComponent(String(targetId))}/attendance`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              timesOpened: daysNum,
-              timesPresent: currentPresent,
-              session: selectedSession,
-              term: selectedTerm,
-              studentNumber: row.student.studentId,
-            }),
-          }).catch(() => {});
-        } catch (_) {}
-      }
+          try {
+            const targetId = row.student.studentId || row.student.id;
+            await fetch(`/api/students/${encodeURIComponent(String(targetId))}/attendance`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({
+                timesOpened: daysNum,
+                timesPresent: currentPresent,
+                session: selectedSession,
+                term: selectedTerm,
+                studentNumber: row.student.studentId,
+              }),
+            });
+          } catch (_) {}
+        })
+      );
 
       localStorage.setItem('fis_student_attendance_v1', JSON.stringify(attMap));
 
@@ -1965,10 +2091,33 @@ export const ClassBroadsheet: React.FC = () => {
               timesPresent: currentPresent,
               timesAbsent: absent,
               rate,
+              updatedAt: nowIso,
+              isDefault: false,
             },
           };
         })
       );
+
+      if (selectedSingleStudentCard) {
+        setSelectedSingleStudentCard((prev) => {
+          if (!prev) return null;
+          const currentPresent = Math.min(daysNum, prev.attendance.timesPresent || 0);
+          const absent = Math.max(0, daysNum - currentPresent);
+          const rate = daysNum > 0 ? Math.round((currentPresent / daysNum) * 1000) / 10 : 0;
+          return {
+            ...prev,
+            attendance: {
+              ...prev.attendance,
+              timesOpened: daysNum,
+              timesPresent: currentPresent,
+              timesAbsent: absent,
+              rate,
+              updatedAt: nowIso,
+              isDefault: false,
+            },
+          };
+        });
+      }
 
       window.dispatchEvent(new CustomEvent('fis:attendance-updated'));
       window.dispatchEvent(new CustomEvent('fis:scores-updated'));
@@ -2006,6 +2155,7 @@ export const ClassBroadsheet: React.FC = () => {
       const present = Math.min(opened, Math.max(0, Number(inputTimesPresent) || 0));
       const absent = Math.max(0, opened - present);
       const rate = opened > 0 ? Math.round((present / opened) * 1000) / 10 : 0;
+      const nowIso = new Date().toISOString();
 
       const newAtt = {
         timesOpened: opened,
@@ -2014,6 +2164,8 @@ export const ClassBroadsheet: React.FC = () => {
         rate,
         session: selectedSession,
         term: selectedTerm,
+        updatedAt: nowIso,
+        isDefault: false,
       };
 
       // 1. Update localStorage
@@ -2034,7 +2186,7 @@ export const ClassBroadsheet: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${authToken}`,
           },
           body: JSON.stringify({
             timesOpened: opened,
@@ -2046,12 +2198,15 @@ export const ClassBroadsheet: React.FC = () => {
         });
       } catch (_) {}
 
-      // 3. Update broadsheet rows in state
+      // 3. Update broadsheet rows & selected single card in state
       setBroadsheetRows((prev) =>
         prev.map((r) =>
           r.student.id === attendanceStudent.id ? { ...r, attendance: newAtt } : r
         )
       );
+      if (selectedSingleStudentCard && selectedSingleStudentCard.student.id === attendanceStudent.id) {
+        setSelectedSingleStudentCard((prev) => (prev ? { ...prev, attendance: newAtt } : null));
+      }
 
       // 4. Dispatch global events
       window.dispatchEvent(new CustomEvent('fis:attendance-updated'));
@@ -2059,7 +2214,7 @@ export const ClassBroadsheet: React.FC = () => {
 
       setStatusMsg({
         type: 'success',
-        text: `Attendance saved for ${attendanceStudent.firstName} ${attendanceStudent.surname}: ${present}/${opened} days (${rate}%). Reflected on broadsheet and student dashboard!`,
+        text: `Attendance saved for ${formatStudentFullName(attendanceStudent)}: ${present}/${opened} days (${rate}%). Reflected on broadsheet and student dashboard!`,
       });
 
       setAttendanceModalOpen(false);
@@ -2182,7 +2337,7 @@ export const ClassBroadsheet: React.FC = () => {
     return (
       <div
         key={`${mode}_card_${row.student.id}_${rIdx}`}
-        className={`${sheetClass} bg-white text-black p-6 sm:p-8 rounded-3xl border-2 border-slate-300 shadow-xl print:p-0 print:border-none print:shadow-none print:rounded-none relative overflow-hidden`}
+        className={`${sheetClass} bg-white text-black p-6 sm:p-8 rounded-3xl border-2 border-slate-300 shadow-xl print:p-0 print:border-none print:shadow-none print:rounded-none relative overflow-hidden print:overflow-visible`}
       >
         {/* Screen-only individual scholar action header (in batch mode) */}
         {mode === 'batch' && (
@@ -2192,13 +2347,23 @@ export const ClassBroadsheet: React.FC = () => {
                 {rIdx + 1}
               </span>
               <strong className="text-xs text-slate-800">
-                {row.student.firstName} {row.student.surname}
+                {formatStudentFullName(row.student)}
               </strong>
               <span className="text-[10px] text-slate-500 font-mono">
                 ({row.student.studentId || row.student.id})
               </span>
             </div>
             <div className="flex items-center gap-2">
+              <a
+                href={`/?tab=student-profile&student=${encodeURIComponent(row.student.studentId || String(row.student.id))}&term=${encodeURIComponent(selectedTerm)}&period=${effectiveExamPeriod === 'first-half' ? 'first-half' : 'terminal'}&view=slip`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 rounded-lg text-xs font-bold transition flex items-center gap-1"
+                title="Open this scholar's report card in a new tab"
+              >
+                <ExternalLink className="w-3 h-3" />
+                New Tab
+              </a>
               <button
                 type="button"
                 onClick={() => {
@@ -2228,20 +2393,20 @@ export const ClassBroadsheet: React.FC = () => {
         )}
 
         {/* 1. Header with BOTH School Logos Boldly Placed */}
-        <div className="flex items-center justify-between pb-4 border-b-2 border-black gap-4 print:pb-1.5 print:gap-2">
+        <div className="flex items-center justify-between pb-4 border-b-2 border-black gap-4 print:pb-1 print:gap-2">
           <img
             src={FIS_LOGOS.crest}
             alt="Fenster Crest"
-            className="h-16 sm:h-20 print:h-11 w-auto object-contain shrink-0 filter drop-shadow-md"
+            className="h-16 sm:h-20 print:h-10 w-auto object-contain shrink-0 filter drop-shadow-md"
           />
           <div className="flex flex-col items-center text-center flex-1 px-2">
-            <h2 className="text-xl sm:text-2xl print:text-[14px] font-black text-black tracking-tight uppercase leading-tight">
+            <h2 className="text-xl sm:text-2xl print:text-[13px] font-black text-black tracking-tight uppercase leading-tight">
               Fenster International School
             </h2>
-            <span className="text-[11px] sm:text-xs print:text-[9px] text-slate-800 font-extrabold uppercase tracking-wider mt-0.5 print:mt-0.5">
+            <span className="text-[11px] sm:text-xs print:text-[8.5px] text-slate-800 font-extrabold uppercase tracking-wider mt-0.5 print:mt-0.5">
               Excellence in Academics &amp; Moral Discipline • Official Examination Registry
             </span>
-            <span className="text-[10px] print:text-[8px] text-slate-700 mt-0.5 print:mt-0">
+            <span className="text-[10px] print:text-[7.5px] text-slate-700 mt-0.5 print:mt-0">
               Accredited Basic &amp; Senior Secondary Comprehensive Education
             </span>
             <span className="text-[10px] sm:text-[11px] print:text-[7.5px] font-semibold text-slate-900 mt-1 print:mt-0.5 flex items-center justify-center gap-1">
@@ -2252,7 +2417,7 @@ export const ClassBroadsheet: React.FC = () => {
           <img
             src={FIS_LOGOS.full}
             alt="Fenster Brand"
-            className="h-12 sm:h-16 print:h-9 w-auto object-contain shrink-0 filter drop-shadow-md"
+            className="h-12 sm:h-16 print:h-8 w-auto object-contain shrink-0 filter drop-shadow-md"
           />
         </div>
 
@@ -2265,21 +2430,21 @@ export const ClassBroadsheet: React.FC = () => {
           return (
             <div className="flex items-center justify-between my-4 pb-3 border-b border-slate-300 print:my-1 print:pb-0.5 gap-3">
               <div className="flex-1 text-center sm:text-left print:text-left">
-                <h1 className="text-xl sm:text-2xl print:text-[14px] font-black text-black tracking-tight uppercase print:leading-tight">
-                  {row.student.firstName} {row.student.middleName ? row.student.middleName + ' ' : ''}{row.student.surname}
+                <h1 className="text-xl sm:text-2xl print:text-[13.5px] font-black text-black tracking-tight uppercase print:leading-tight">
+                  {formatStudentFullName(row.student)}
                 </h1>
-                <div className="text-xs sm:text-sm print:text-[10px] font-bold text-emerald-900 mt-0.5 uppercase tracking-wide">
-                  {selectedTerm} {selectedSession} {selectedTerm}{' '}
+                <div className="text-xs sm:text-sm print:text-[9.5px] font-bold text-emerald-900 mt-0.5 uppercase tracking-wide">
+                  {selectedTerm} {selectedSession}{' '}
                   {isSecondary ? (effectiveExamPeriod === 'first-half' ? 'First Half Exam' : 'Terminal Exam') : 'Terminal Exam'}
                 </div>
-                <div className="text-[11px] print:text-[8.5px] text-slate-600 font-mono mt-0.5 print:mt-0">
+                <div className="text-[11px] print:text-[8px] text-slate-600 font-mono mt-0.5 print:mt-0">
                   Admission Number: {row.student.studentId || row.student.id}
                 </div>
               </div>
 
               {/* Official Passport Photograph Frame */}
               <div className="flex flex-col items-center justify-center shrink-0">
-                <div className="w-16 h-20 sm:w-20 sm:h-24 print:w-14 print:h-18 rounded-lg border-2 border-black bg-white overflow-hidden shadow-sm flex items-center justify-center">
+                <div className="w-16 h-20 sm:w-20 sm:h-24 print:w-14 print:h-16 rounded-lg border-2 border-black bg-white overflow-hidden shadow-sm flex items-center justify-center">
                   {studentPhoto ? (
                     <img
                       src={studentPhoto}
@@ -2304,41 +2469,41 @@ export const ClassBroadsheet: React.FC = () => {
         {effectiveExamPeriod === 'first-half' ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-3.5 bg-slate-100 rounded-2xl border border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:text-[8px] print:rounded-lg">
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Scholar Name</span>
-              <strong className="text-black text-xs print:text-[9px]">{row.student.firstName} {row.student.surname}</strong>
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Scholar Name</span>
+              <strong className="text-black text-xs print:text-[8.5px]">{formatStudentFullName(row.student)}</strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class</span>
-              <strong className="text-black text-xs print:text-[9px] font-bold">{selectedClass}</strong>
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Class</span>
+              <strong className="text-black text-xs print:text-[8.5px] font-bold">{selectedClass}</strong>
             </div>
             <div className="col-span-2">
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Guidance Detail (Parent / Guardian)</span>
-              <strong className="text-black text-xs print:text-[9px] truncate block">
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Guidance Detail (Parent / Guardian)</span>
+              <strong className="text-black text-xs print:text-[8.5px] truncate block">
                 {row.student.parentName || 'Parent / Guardian on File'}{' '}
                 {row.student.parentPhone ? `• Contact: ${row.student.parentPhone}` : ''}
               </strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Term Recorded</span>
-              <strong className="text-black text-xs print:text-[9px]">
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Term Recorded</span>
+              <strong className="text-black text-xs print:text-[8.5px]">
                 {selectedTerm} (First Half)
               </strong>
             </div>
             <div className="bg-amber-50/70 print:bg-white p-1.5 print:p-0.5 rounded border border-amber-300 print:border-slate-400">
-              <span className="text-amber-800 print:text-black block text-[9px] print:text-[7.5px] uppercase font-bold">First Half GPA</span>
-              <strong className="text-amber-900 print:text-black font-mono font-black text-xs print:text-[9px]">
+              <span className="text-amber-800 print:text-black block text-[9px] print:text-[7px] uppercase font-bold">First Half GPA</span>
+              <strong className="text-amber-900 print:text-black font-mono font-black text-xs print:text-[8.5px]">
                 {`${(row.firstHalfGpa ?? row.currentPeriodGpa ?? row.cgpa ?? 0).toFixed(2)} / 5.00`}
               </strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Average (100)</span>
-              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
-                {row.averageScore}% (100)
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">First Half Percentage</span>
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[8.5px]">
+                {`${(row.firstHalfPercentage ?? row.averageScore).toFixed(1)}%`}
               </strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Rank / Position</span>
-              <strong className="text-black font-mono font-black text-xs print:text-[9px]">
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Class Rank / Position</span>
+              <strong className="text-black font-mono font-black text-xs print:text-[8.5px]">
                 #{row.rank || '-'} of {broadsheetRows.length}
               </strong>
             </div>
@@ -2346,23 +2511,24 @@ export const ClassBroadsheet: React.FC = () => {
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-3.5 bg-slate-100 rounded-2xl border border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:text-[8px] print:rounded-lg">
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Scholar Name</span>
-              <strong className="text-black text-xs print:text-[9px]">{row.student.firstName} {row.student.surname}</strong>
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Scholar Name</span>
+              <strong className="text-black text-xs print:text-[8.5px]">{formatStudentFullName(row.student)}</strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class</span>
-              <strong className="text-black text-xs print:text-[9px] font-bold">{selectedClass}</strong>
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Class</span>
+              <strong className="text-black text-xs print:text-[8.5px] font-bold">{selectedClass}</strong>
             </div>
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Term Recorded</span>
-              <strong className="text-black text-xs print:text-[9px]">
-                {selectedTerm} (Terminal)
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Term &amp; Position</span>
+              <strong className="text-black text-xs print:text-[8.5px]">
+                {selectedTerm} • #{row.rank || '-'} of {broadsheetRows.length}
               </strong>
             </div>
+            {/* Top-page Resumption Date Column (Terminal Result Card ONLY) */}
             <div>
-              <span className="text-slate-600 block text-[9px] print:text-[7.5px] uppercase font-semibold">Class Average & Rank</span>
-              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
-                {row.averageScore}% • #{row.rank || '-'} of {broadsheetRows.length}
+              <span className="text-slate-600 block text-[9px] print:text-[7px] uppercase font-semibold">Resumption Date</span>
+              <strong className="text-black text-xs print:text-[8.5px] font-bold">
+                {resumptionDate && resumptionDate.trim() !== '' ? resumptionDate.trim() : '________________'}
               </strong>
             </div>
 
@@ -2371,7 +2537,7 @@ export const ClassBroadsheet: React.FC = () => {
               <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
                 Previous GPA
               </span>
-              <strong className="text-slate-900 font-mono font-black text-xs print:text-[9px]">
+              <strong className="text-slate-900 font-mono font-black text-xs print:text-[8.5px]">
                 {row.previousGpa !== null && row.previousGpa !== undefined
                   ? `${row.previousGpa.toFixed(2)} / 5.00`
                   : 'N/A'}
@@ -2382,7 +2548,7 @@ export const ClassBroadsheet: React.FC = () => {
               <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
                 First Half GPA
               </span>
-              <strong className="text-amber-900 font-mono font-black text-xs print:text-[9px]">
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[8.5px]">
                 {row.firstHalfGpa !== null && row.firstHalfGpa !== undefined
                   ? `${row.firstHalfGpa.toFixed(2)} / 5.00`
                   : 'N/A'}
@@ -2393,7 +2559,7 @@ export const ClassBroadsheet: React.FC = () => {
               <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
                 Terminal GPA
               </span>
-              <strong className="text-blue-900 font-mono font-black text-xs print:text-[9px]">
+              <strong className="text-blue-900 font-mono font-black text-xs print:text-[8.5px]">
                 {row.terminalGpa !== null && row.terminalGpa !== undefined
                   ? `${row.terminalGpa.toFixed(2)} / 5.00`
                   : `${(row.currentPeriodGpa ?? row.cgpa ?? 0).toFixed(2)} / 5.00`}
@@ -2404,8 +2570,37 @@ export const ClassBroadsheet: React.FC = () => {
               <span className="text-emerald-800 print:text-black block text-[8.5px] print:text-[7px] uppercase font-black">
                 Cumulative GPA (CGPA)
               </span>
-              <strong className="text-emerald-900 print:text-black font-mono font-black text-xs print:text-[9.5px]">
+              <strong className="text-emerald-900 print:text-black font-mono font-black text-xs print:text-[9px]">
                 {`${(row.cgpa || 0).toFixed(2)} / 5.00`}
+              </strong>
+            </div>
+
+            {/* Row 3: Terminal Percentage | Cumulative Percentage | Guidance Detail */}
+            <div className="bg-white/80 p-1.5 print:p-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-bold">
+                Terminal Percentage
+              </span>
+              <strong className="text-amber-900 font-mono font-black text-xs print:text-[8.5px]">
+                {`${(row.terminalPercentage ?? row.averageScore).toFixed(1)}%`}
+              </strong>
+            </div>
+
+            <div className="bg-emerald-50 print:bg-white p-1.5 print:p-0.5 rounded border border-emerald-400 print:border-black">
+              <span className="text-emerald-800 print:text-black block text-[8.5px] print:text-[7px] uppercase font-black">
+                Cumulative Percentage
+              </span>
+              <strong className="text-emerald-900 print:text-black font-mono font-black text-xs print:text-[9px]">
+                {`${(row.cumulativePercentage ?? row.terminalPercentage ?? row.averageScore).toFixed(1)}%`}
+              </strong>
+            </div>
+
+            <div className="col-span-2 bg-white/80 p-1.5 print:p-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 block text-[8.5px] print:text-[7px] uppercase font-semibold">
+                Guidance Detail (Parent / Guardian)
+              </span>
+              <strong className="text-black text-xs print:text-[8.5px] truncate block">
+                {row.student.parentName || 'Parent / Guardian on File'}{' '}
+                {row.student.parentPhone ? `• ${row.student.parentPhone}` : ''}
               </strong>
             </div>
           </div>
@@ -2413,17 +2608,17 @@ export const ClassBroadsheet: React.FC = () => {
 
         {/* 4. Academic Scores Table (Accommodates up to 20 subjects smoothly) */}
         <div className="my-4 overflow-x-auto print:my-1">
-          <table className="w-full text-left text-[11px] print:text-[7.5px] border-collapse border border-black">
+          <table className="w-full text-left text-[11px] print:text-[7px] border-collapse border border-black">
             <thead>
-              <tr className="bg-slate-200 text-black font-bold uppercase text-[10px] print:text-[7px]">
-                <th className="py-2 px-2.5 print:py-0.5 print:px-1 border border-black text-center w-8">#</th>
-                <th className="py-2 px-3 print:py-0.5 print:px-1.5 border border-black">Subject</th>
-                {isSenior && <th className="py-2 px-2 print:py-0.5 print:px-1 border border-black text-center w-8">Unit</th>}
-                <th className="py-2 px-3 print:py-0.5 print:px-1.5 border border-black text-right">CA (40)</th>
-                <th className="py-2 px-3 print:py-0.5 print:px-1.5 border border-black text-right">Exam (60)</th>
-                <th className="py-2 px-3 print:py-0.5 print:px-1.5 border border-black text-right font-black">Total (100)</th>
-                <th className="py-2 px-2.5 print:py-0.5 print:px-1 border border-black text-center">Grade</th>
-                <th className="py-2 px-2.5 print:py-0.5 print:px-1 border border-black text-center">Point</th>
+              <tr className="bg-slate-200 text-black font-bold uppercase text-[10px] print:text-[6.8px]">
+                <th className="py-2 px-2.5 print:py-[1px] print:px-1 border border-black text-center w-8">#</th>
+                <th className="py-2 px-3 print:py-[1px] print:px-1.5 border border-black">Subject</th>
+                {isSenior && <th className="py-2 px-2 print:py-[1px] print:px-1 border border-black text-center w-8">Unit</th>}
+                <th className="py-2 px-3 print:py-[1px] print:px-1.5 border border-black text-right">CA (40)</th>
+                <th className="py-2 px-3 print:py-[1px] print:px-1.5 border border-black text-right">Exam (60)</th>
+                <th className="py-2 px-3 print:py-[1px] print:px-1.5 border border-black text-right font-black">Total (100)</th>
+                <th className="py-2 px-2.5 print:py-[1px] print:px-1 border border-black text-center">Grade</th>
+                <th className="py-2 px-2.5 print:py-[1px] print:px-1 border border-black text-center">Point</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-black text-black">
@@ -2436,30 +2631,30 @@ export const ClassBroadsheet: React.FC = () => {
 
                 return (
                   <tr key={`${mode}_st_${row.student.id}_sub_${sub.id}_${sIdx}`} className="print:leading-tight">
-                    <td className="py-1.5 px-2.5 print:py-0.5 print:px-1 text-center font-mono border border-black">{sIdx + 1}</td>
-                    <td className="py-1.5 px-3 print:py-0.5 print:px-1.5 font-semibold border border-black truncate max-w-[200px]">{sub.name}</td>
-                    {isSenior && <td className="py-1.5 px-2 print:py-0.5 print:px-1 text-center font-mono font-bold border border-black">2</td>}
-                    <td className="py-1.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono border border-black">{cell?.testScore !== null && cell?.testScore !== undefined ? cell.testScore : '—'}</td>
-                    <td className="py-1.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono border border-black">{cell?.examScore !== null && cell?.examScore !== undefined ? cell.examScore : '—'}</td>
-                    <td className="py-1.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono font-black border border-black bg-slate-100 print:text-[8px]">{totalVal !== null ? totalVal : '—'}</td>
-                    <td className="py-1.5 px-2.5 print:py-0.5 print:px-1 text-center font-bold border border-black">{gradeVal}</td>
-                    <td className="py-1.5 px-2.5 print:py-0.5 print:px-1 text-center font-mono font-bold border border-black">{pointVal}</td>
+                    <td className="py-1.5 px-2.5 print:py-[1px] print:px-1 text-center font-mono border border-black">{sIdx + 1}</td>
+                    <td className="py-1.5 px-3 print:py-[1px] print:px-1.5 font-semibold border border-black truncate max-w-[200px]">{sub.name}</td>
+                    {isSenior && <td className="py-1.5 px-2 print:py-[1px] print:px-1 text-center font-mono font-bold border border-black">2</td>}
+                    <td className="py-1.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono border border-black">{cell?.testScore !== null && cell?.testScore !== undefined ? cell.testScore : '—'}</td>
+                    <td className="py-1.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono border border-black">{cell?.examScore !== null && cell?.examScore !== undefined ? cell.examScore : '—'}</td>
+                    <td className="py-1.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono font-black border border-black bg-slate-100 print:text-[7.5px]">{totalVal !== null ? totalVal : '—'}</td>
+                    <td className="py-1.5 px-2.5 print:py-[1px] print:px-1 text-center font-bold border border-black">{gradeVal}</td>
+                    <td className="py-1.5 px-2.5 print:py-[1px] print:px-1 text-center font-mono font-bold border border-black">{pointVal}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          <div className="mt-1.5 px-2.5 py-1 bg-slate-100 border border-black rounded text-[9.5px] print:text-[6.8px] font-bold text-black text-center tracking-tight">
-            GRADING KEY: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 = CARRY OVER
+          <div className="mt-1.5 print:mt-1 px-2.5 py-1 print:py-0.5 bg-slate-100 border border-black rounded text-[9.5px] print:text-[6.5px] font-bold text-black text-center tracking-tight">
+            GRADING KEY: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 (≤40) = POOR PERFORMANCE
           </div>
         </div>
 
         {/* 5. Class Teacher's & Principal's Comments (Side-by-side in print for single-page fit) */}
         <div className="print:grid print:grid-cols-2 print:gap-2 print:my-1">
           {/* Class Teacher's Comment Block (Teacher's name removed as requested) */}
-          <div className="my-3 p-3.5 bg-slate-100 rounded-2xl border-2 border-black text-left print:my-0 print:p-2 print:rounded-lg">
+          <div className="my-3 p-3.5 bg-slate-100 rounded-2xl border-2 border-black text-left print:my-0 print:p-1.5 print:rounded-lg">
             <div className="flex items-center justify-between mb-1 print:mb-0.5">
-              <span className="text-[11px] print:text-[8.5px] font-bold text-black uppercase tracking-wider flex items-center gap-1.5">
+              <span className="text-[11px] print:text-[8px] font-bold text-black uppercase tracking-wider flex items-center gap-1.5">
                 <GraduationCap className="w-3.5 h-3.5 print:w-3 print:h-3 text-black" />
                 Class Teacher's Comment
               </span>
@@ -2478,16 +2673,16 @@ export const ClassBroadsheet: React.FC = () => {
             <p className="text-black text-xs print:text-[7.5px] italic font-medium leading-relaxed print:leading-snug">
               "{stRemark}"
             </p>
-            <div className="mt-2.5 pt-1.5 print:mt-1 print:pt-1 border-t border-slate-300 flex flex-wrap items-center justify-between text-[10px] print:text-[7px] text-slate-800 gap-2">
+            <div className="mt-2.5 pt-1.5 print:mt-1 print:pt-0.5 border-t border-slate-300 flex flex-wrap items-center justify-between text-[10px] print:text-[7px] text-slate-800 gap-2">
               <span><strong>Class:</strong> {selectedClass}</span>
               <span><strong>Attendance:</strong> {row.attendance.timesPresent} / {row.attendance.timesOpened} Days ({row.attendance.rate}%)</span>
             </div>
           </div>
 
           {/* Principal's Comment Block (Empty by default, editable manually or handwriting line) */}
-          <div className="my-3 p-3.5 bg-slate-100 rounded-2xl border-2 border-black text-left print:my-0 print:p-2 print:rounded-lg">
+          <div className="my-3 p-3.5 bg-slate-100 rounded-2xl border-2 border-black text-left print:my-0 print:p-1.5 print:rounded-lg">
             <div className="flex items-center justify-between mb-1 print:mb-0.5">
-              <span className="text-[11px] print:text-[8.5px] font-bold text-black uppercase tracking-wider flex items-center gap-1.5">
+              <span className="text-[11px] print:text-[8px] font-bold text-black uppercase tracking-wider flex items-center gap-1.5">
                 <Award className="w-3.5 h-3.5 print:w-3 print:h-3 text-black" />
                 Principal's Comment
               </span>
@@ -2512,40 +2707,22 @@ export const ClassBroadsheet: React.FC = () => {
                 <div className="text-[10px] text-slate-500 italic print:hidden">
                   (Awaiting School Principal's manual remark)
                 </div>
-                <div className="hidden print:block min-h-[16px] border-b border-dotted border-black/30 w-full mt-1" />
+                <div className="hidden print:block min-h-[14px] border-b border-dotted border-black/30 w-full mt-1" />
               </div>
             )}
-            <div className="mt-2.5 pt-1.5 print:mt-1 print:pt-1 border-t border-slate-300 flex flex-wrap items-center justify-between text-[10px] print:text-[7px] text-slate-800 gap-2">
+            <div className="mt-2.5 pt-1.5 print:mt-1 print:pt-0.5 border-t border-slate-300 flex flex-wrap items-center justify-between text-[10px] print:text-[7px] text-slate-800 gap-2">
               <span><strong>Executive Endorsement:</strong> Fenster International School Directorate</span>
               <span><strong>Status:</strong> Approved for Next Academic Period</span>
             </div>
           </div>
         </div>
 
-        {/* 6. Signatures Footer */}
-        <div className="mt-4 pt-2.5 print:mt-1 print:pt-0.5 border-t-2 border-black flex flex-col sm:flex-row justify-between items-center text-xs text-slate-800 gap-4 print:gap-1.5">
-          <div className="flex items-center gap-2.5 print:gap-1.5">
-            <ShieldCheck className="w-7 h-7 print:w-4 print:h-4 text-black shrink-0" />
-            <div>
-              <strong className="text-black block text-xs print:text-[8px]">Fenster International School Official Registry</strong>
-              <span className="text-[10px] print:text-[7px] text-slate-700">
-                Validated against Institutional Master Ledger • Issued on {new Date().toLocaleDateString('en-GB')}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-end justify-end text-center">
-            <div className="flex flex-col items-center">
-              <img
-                src="https://i.ibb.co/MzHp6Yt/Whats-App-Image-2026-10-02-at-11-29-34-AM.jpg"
-                alt="School Principal Signature"
-                className="h-10 print:h-5 w-auto object-contain mb-0.5 print:mb-0.5 filter contrast-125 mix-blend-multiply"
-              />
-              <div className="w-36 print:w-22 border-b border-black mb-1 print:mb-0.5" />
-              <span className="text-[10px] print:text-[7px] font-bold uppercase tracking-wider text-black block">School Principal</span>
-            </div>
-          </div>
-        </div>
+        {/* 6. Official School Stamp, Next Term Begins (Terminal Only) & Principal Signature */}
+        <OfficialStampSignature
+          compact
+          isTerminal={effectiveExamPeriod === 'terminal'}
+          resumptionDate={resumptionDate}
+        />
       </div>
     );
   };
@@ -2553,7 +2730,7 @@ export const ClassBroadsheet: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4 fis-card-accent">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4 fis-card-accent print:hidden">
         <div className="flex items-center gap-4">
           <div className="w-14 h-14 bg-white p-1 rounded-xl shadow-md border border-amber-400/40 shrink-0 hidden sm:flex items-center justify-center">
             <img src={FIS_LOGOS.crest} alt="FIS Crest" className="h-full w-full object-contain" />
@@ -2667,7 +2844,7 @@ export const ClassBroadsheet: React.FC = () => {
                       value={String(r.student.id)}
                       className="bg-slate-900 text-white"
                     >
-                      {idx + 1}. {r.student.firstName} {r.student.surname} ({r.student.studentId || r.student.id})
+                      {idx + 1}. {formatStudentFullName(r.student)} ({r.student.studentId || r.student.id})
                     </option>
                   ))}
                 </select>
@@ -2706,7 +2883,7 @@ export const ClassBroadsheet: React.FC = () => {
       )}
 
       {/* Filter and Exam Period Selector Bar */}
-      <div className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 shadow-sm print:hidden">
+      <div className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 shadow-sm print:hidden">
         <div>
           <label className="block text-[11px] font-medium text-slate-400 mb-1">Class / Sector</label>
           <select
@@ -2776,6 +2953,43 @@ export const ClassBroadsheet: React.FC = () => {
             </button>
           </div>
         </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-slate-400 mb-1">
+            Next Term Resumption Date (Terminal Only)
+          </label>
+          {editingResumptionDate ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={resumptionDraft}
+                onChange={(e) => setResumptionDraft(e.target.value)}
+                placeholder="e.g. 12 Jan 2027"
+                className="w-full bg-slate-900 border border-amber-500/60 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveResumptionDate}
+                disabled={savingResumptionDate}
+                className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0"
+              >
+                {savingResumptionDate ? '...' : 'Save'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setResumptionDraft(resumptionDate);
+                setEditingResumptionDate(true);
+              }}
+              className="w-full bg-slate-900 border border-slate-700 hover:border-amber-500/50 rounded-xl px-3 py-2 text-xs text-left font-semibold text-amber-300 flex items-center justify-between gap-2 cursor-pointer transition"
+            >
+              <span className="truncate">{resumptionDate || 'Set Resumption Date...'}</span>
+              <Edit2 className="w-3 h-3 shrink-0 text-slate-400" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Rules Notice Badge */}
@@ -2785,7 +2999,7 @@ export const ClassBroadsheet: React.FC = () => {
           {isSenior ? (
             <span>
               <strong className="text-amber-300">Senior Secondary Standard ({selectedClass}):</strong> Each evaluated subject carries{' '}
-              <strong>2 Credit Units</strong>. Evaluated on the <strong>5.0 CGPA scale</strong> (A1 75+=5.0 [10], B2/B3 65-74=4.0 [8], C4-C6 50-64=3.0 [6], D7 45-49=2.0 [4], E8 40-44=1.0 [2], F9 &lt;40=0.0 [CARRY OVER]). GPA = Total Points ÷ Total Units. Broadsheet records CA (40) + Exam (60) = 100.
+              <strong>2 Credit Units</strong>. Evaluated on the <strong>5.0 CGPA scale</strong> (A1 75+=5.0 [10], B2/B3 65-74=4.0 [8], C4-C6 50-64=3.0 [6], D7 45-49=2.0 [4], E8 41-44=1.0 [2], F9 ≤40=0.0 [POOR PERFORMANCE]). GPA = Total Points ÷ Total Units. Broadsheet records CA (40) + Exam (60) = 100.
             </span>
           ) : isSecondary ? (
             <span>
@@ -2806,7 +3020,7 @@ export const ClassBroadsheet: React.FC = () => {
       </div>
 
       {/* Master Broadsheet Table */}
-      <div className="bg-slate-800/90 border border-slate-700 rounded-2xl overflow-hidden shadow-xl">
+      <div className="bg-slate-800/90 border border-slate-700 rounded-2xl overflow-hidden shadow-xl print:hidden">
         <div className="p-4 border-b border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-slate-400 gap-2">
           <span>
             Class: <strong className="text-white">{selectedClass}</strong> • Enrolled Scholars:{' '}
@@ -2914,7 +3128,7 @@ export const ClassBroadsheet: React.FC = () => {
                   </tr>
                 ) : (
                   broadsheetRows.map((row, rIdx) => {
-                  const studentName = `${row.student.firstName} ${row.student.surname}`;
+                  const studentName = formatStudentFullName(row.student);
                   return (
                     <tr key={`bs_row_${row.student.id}_${row.student.studentId || ''}_${rIdx}`} className="hover:bg-slate-750 transition group">
                       {/* Rank */}
@@ -3130,6 +3344,15 @@ export const ClassBroadsheet: React.FC = () => {
                       {/* Row Actions: Attendance, Clear Scores, Remove */}
                       <td className="py-2.5 px-2 text-center border-l border-slate-700/80 bg-slate-900/40">
                         <div className="flex items-center justify-center gap-1.5">
+                          <a
+                            href={`/?tab=student-profile&student=${encodeURIComponent(row.student.studentId || String(row.student.id))}&term=${encodeURIComponent(selectedTerm)}&period=${effectiveExamPeriod === 'first-half' ? 'first-half' : 'terminal'}&view=slip`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-indigo-200 transition border border-indigo-500/30"
+                            title={`Open ${studentName}'s portal & report card in new tab`}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
                           {canPrintClassResults && (
                             <button
                               type="button"
@@ -3248,7 +3471,7 @@ export const ClassBroadsheet: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-slate-400">
-              Grading Format: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 = CARRY OVER
+              Grading Format: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 (≤40) = POOR PERFORMANCE
             </span>
           </div>
         </div>
@@ -3267,7 +3490,7 @@ export const ClassBroadsheet: React.FC = () => {
                   Score Entry &amp; Edit: {activeCell.subject.name}
                 </h3>
                 <span className="text-xs text-slate-400">
-                  {activeCell.student.firstName} {activeCell.student.surname} ({activeCell.student.studentId}) •{' '}
+                  {formatStudentFullName(activeCell.student)} ({activeCell.student.studentId}) •{' '}
                   {selectedClass} • {selectedTerm} ({selectedSession})
                 </span>
               </div>
@@ -3568,7 +3791,7 @@ export const ClassBroadsheet: React.FC = () => {
               <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 text-xs space-y-1">
                 <span className="text-slate-400 block font-medium">Scholar Details:</span>
                 <p className="font-bold text-white text-sm">
-                  {attendanceStudent.firstName} {attendanceStudent.surname}
+                  {formatStudentFullName(attendanceStudent)}
                 </p>
                 <p className="text-emerald-400 font-mono text-[11px]">
                   ID: {attendanceStudent.studentId} • Class: {selectedClass} • Session: {selectedSession} ({selectedTerm})
@@ -3757,8 +3980,8 @@ export const ClassBroadsheet: React.FC = () => {
 
       <div
         className={`${
-          batchPrintOpen
-            ? 'hidden'
+          batchPrintOpen || selectedSingleStudentCard
+            ? 'hidden print:hidden'
             : showPrintPreview
             ? 'block border-4 border-slate-700 p-6 sm:p-8 bg-white text-black rounded-3xl my-6 shadow-2xl overflow-x-auto'
             : 'hidden print:block'
@@ -3871,7 +4094,7 @@ export const ClassBroadsheet: React.FC = () => {
               <tr key={`print_tr_${r.student.id}_${r.student.studentId || ''}_${idx}`} className="border-b border-black">
                 <td className="p-1 border border-black text-center font-mono">{idx + 1}</td>
                 <td className="p-1 border border-black font-semibold truncate max-w-[130px]">
-                  <div>{r.student.firstName} {r.student.surname}</div>
+                  <div>{formatStudentFullName(r.student)}</div>
                   {(r.student.parentName || r.student.parentPhone) && (
                     <div className="text-[7.5px] font-normal text-slate-700 leading-tight">
                       👤 {r.student.parentName || 'Guardian'} {r.student.parentPhone ? `(${r.student.parentPhone})` : ''}
@@ -3971,8 +4194,6 @@ export const ClassBroadsheet: React.FC = () => {
                   display: none !important;
                 }
                 .batch-report-card-sheet {
-                  page-break-inside: avoid !important;
-                  break-inside: avoid !important;
                   page-break-after: always !important;
                   break-after: page !important;
                   border: none !important;
@@ -3981,9 +4202,10 @@ export const ClassBroadsheet: React.FC = () => {
                   padding: 1.5mm 0 !important;
                   background: white !important;
                   color: black !important;
-                  max-height: 288mm !important;
                   box-sizing: border-box !important;
-                  overflow: hidden !important;
+                  overflow: visible !important;
+                  height: auto !important;
+                  max-height: none !important;
                 }
                 .batch-report-card-sheet:last-child {
                   page-break-after: avoid !important;
@@ -4109,19 +4331,16 @@ export const ClassBroadsheet: React.FC = () => {
                   display: none !important;
                 }
                 .single-report-card-sheet {
-                  page-break-inside: avoid !important;
-                  break-inside: avoid !important;
-                  page-break-after: avoid !important;
-                  break-after: avoid !important;
                   border: none !important;
                   box-shadow: none !important;
                   margin: 0 !important;
                   padding: 1.5mm 0 !important;
                   background: white !important;
                   color: black !important;
-                  max-height: 288mm !important;
                   box-sizing: border-box !important;
-                  overflow: hidden !important;
+                  overflow: visible !important;
+                  height: auto !important;
+                  max-height: none !important;
                 }
               }
             `
@@ -4135,7 +4354,7 @@ export const ClassBroadsheet: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <span>Official Report Card — {liveSingleStudentRow.student.firstName} {liveSingleStudentRow.student.surname}</span>
+                  <span>Official Report Card — {formatStudentFullName(liveSingleStudentRow.student)}</span>
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
                     {liveSingleStudentRow.student.studentId || liveSingleStudentRow.student.id}
                   </span>
@@ -4188,6 +4407,16 @@ export const ClassBroadsheet: React.FC = () => {
                 <Printer className="w-4 h-4 text-amber-300" />
                 Print Terminal Result
               </button>
+              <a
+                href={`/?tab=student-profile&student=${encodeURIComponent(liveSingleStudentRow.student.studentId || String(liveSingleStudentRow.student.id))}&term=${encodeURIComponent(selectedTerm)}&period=${effectiveExamPeriod === 'first-half' ? 'first-half' : 'terminal'}&view=slip`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2.5 bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/40 rounded-xl text-xs font-semibold transition flex items-center gap-1.5"
+                title="Open official report card in another browser tab"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                New Tab
+              </a>
               {(canEditTeacherComment || canEditPrincipalComment) && (
                 <button
                   type="button"
@@ -4243,7 +4472,7 @@ export const ClassBroadsheet: React.FC = () => {
                     Official Scholar Comments &amp; Endorsement
                   </h3>
                   <p className="text-xs text-slate-400">
-                    {commentTargetStudent.firstName} {commentTargetStudent.surname} • {commentTargetStudent.studentId} ({selectedClass})
+                    {formatStudentFullName(commentTargetStudent)} • {commentTargetStudent.studentId} ({selectedClass})
                   </p>
                 </div>
               </div>

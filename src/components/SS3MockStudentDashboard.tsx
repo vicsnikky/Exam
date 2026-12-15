@@ -21,10 +21,11 @@ import {
   Trash2
 } from 'lucide-react';
 import { SS3MockWeeklySummary, SS3MockProgressPoint } from '../types/index.ts';
-import { getGradePointLabel } from '../constants/classes.ts';
+import { getGradePointLabel, formatStudentFullName } from '../constants/classes.ts';
 import { supabase } from '../supabaseConfig.ts';
 import { isStudentFeeLocked, getStudentFeeLockDetails } from '../lib/bursarStore.ts';
 import { FeeWithheldNotice } from './FeeWithheldNotice.tsx';
+import { OfficialStampSignature } from './OfficialStampSignature.tsx';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -609,7 +610,7 @@ export const SS3MockStudentDashboard: React.FC<SS3MockStudentDashboardProps> = (
               </div>
               <h1 className="text-xl md:text-2xl font-bold text-white mt-1">
                 {user?.role === 'student'
-                  ? `${user.firstName} ${user.lastName || user.surname || ''}`
+                  ? formatStudentFullName(user)
                   : activeWeekSummary?.subjects[0]?.studentName || 'Senior School 3 Candidate'}
               </h1>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-300">
@@ -952,32 +953,8 @@ export const SS3MockStudentDashboard: React.FC<SS3MockStudentDashboardProps> = (
           </div>
 
           {/* Official Verification Slip Footer */}
-          <div className="mt-8 pt-6 border-t border-slate-700 print:border-black flex flex-col sm:flex-row justify-between items-center text-xs text-slate-400 print:text-slate-700 gap-4">
-            <div className="flex items-center gap-3">
-              <ShieldCheck className="w-6 h-6 text-emerald-400" />
-              <div>
-                <span className="font-bold text-white print:text-black block">
-                  Fenster International School Verification Stamp
-                </span>
-                <span className="text-[10px]">
-                  Generated on {new Date().toLocaleDateString('en-GB')} • Validated against Master Ledger
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-end gap-10 text-center">
-              <div className="flex flex-col items-center">
-                <img
-                  src="https://i.ibb.co/MzHp6Yt/Whats-App-Image-2026-10-02-at-11-29-34-AM.jpg"
-                  alt="Principal Signature"
-                  className="h-12 w-auto object-contain mb-1 filter contrast-125 print:mix-blend-multiply"
-                />
-                <div className="w-36 border-b border-slate-600 print:border-black mb-1.5" />
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 print:text-black block">
-                  Principal
-                </span>
-              </div>
-            </div>
+          <div className="mt-6 pt-4 border-t border-slate-700 print:border-black">
+            <OfficialStampSignature isTerminal={false} compact />
           </div>
         </div>
       ) : (

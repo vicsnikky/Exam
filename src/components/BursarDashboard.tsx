@@ -58,7 +58,7 @@ import {
   Sparkles,
   Save,
 } from 'lucide-react';
-import { SCHOOL_CLASSES, isSameClass } from '../constants/classes.ts';
+import { SCHOOL_CLASSES, isSameClass, formatStudentFullName } from '../constants/classes.ts';
 
 const CLASS_OPTIONS = [...SCHOOL_CLASSES];
 
@@ -260,8 +260,8 @@ export const BursarDashboard: React.FC = () => {
       showToast(
         newLockState ? 'info' : 'success',
         newLockState
-          ? `Results WITHHELD for ${st.firstName} ${st.surname} (${st.studentId}) due to ₦${debtorStatus.balanceDue.toLocaleString()} unpaid fees.`
-          : `Results UNLOCKED for ${st.firstName} ${st.surname} (${st.studentId}). Student can now access terminal report cards.`
+          ? `Results WITHHELD for ${formatStudentFullName(st)} (${st.studentId}) due to ₦${debtorStatus.balanceDue.toLocaleString()} unpaid fees.`
+          : `Results UNLOCKED for ${formatStudentFullName(st)} (${st.studentId}). Student can now access terminal report cards.`
       );
     } catch (err: any) {
       showToast('error', 'Failed to update fee lock: ' + (err.message || 'Error'));
@@ -345,7 +345,7 @@ export const BursarDashboard: React.FC = () => {
 
       showToast(
         'success',
-        `Payment of ₦${val.toLocaleString()} recorded for ${st.firstName} ${st.surname} (${st.studentId}). Total paid: ₦${updated.amountPaid.toLocaleString()} (Remaining: ₦${remainingBalance.toLocaleString()})`
+        `Payment of ₦${val.toLocaleString()} recorded for ${formatStudentFullName(st)} (${st.studentId}). Total paid: ₦${updated.amountPaid.toLocaleString()} (Remaining: ₦${remainingBalance.toLocaleString()})`
       );
     } catch (err: any) {
       showToast('error', 'Error recording payment: ' + (err.message || 'Failed'));
@@ -431,7 +431,7 @@ export const BursarDashboard: React.FC = () => {
 
       showToast(
         'success',
-        `Fee record for ${st.firstName} ${st.surname} (${st.studentId}) updated! Required Bill: ₦${effectiveRequired.toLocaleString()}, Total Paid: ₦${val.toLocaleString()}, Balance: ₦${remainingBalance.toLocaleString()}.`
+        `Fee record for ${formatStudentFullName(st)} (${st.studentId}) updated! Required Bill: ₦${effectiveRequired.toLocaleString()}, Total Paid: ₦${val.toLocaleString()}, Balance: ₦${remainingBalance.toLocaleString()}.`
       );
     } catch (err: any) {
       showToast('error', 'Error updating fee record: ' + (err.message || 'Failed'));
@@ -650,7 +650,7 @@ export const BursarDashboard: React.FC = () => {
       setAdjustModal((prev) => ({ ...prev, isOpen: false }));
       showToast(
         'success',
-        `Scholarship & Hostel configuration saved for ${st.firstName} ${st.surname} (${st.studentId}). Net bill: ₦${newStatus.netRequiredFee.toLocaleString()} (Remaining: ₦${newStatus.balanceDue.toLocaleString()}).`
+        `Scholarship & Hostel configuration saved for ${formatStudentFullName(st)} (${st.studentId}). Net bill: ₦${newStatus.netRequiredFee.toLocaleString()} (Remaining: ₦${newStatus.balanceDue.toLocaleString()}).`
       );
     } catch (err: any) {
       showToast('error', 'Failed to save fee adjustment: ' + (err.message || 'Error'));
@@ -686,9 +686,10 @@ export const BursarDashboard: React.FC = () => {
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const fullName = `${student.firstName} ${student.surname}`.toLowerCase();
+        const fullName = `${student.surname} ${student.firstName} ${student.middleName || ''}`.toLowerCase();
+        const revName = `${student.firstName} ${student.surname}`.toLowerCase();
         const sId = (student.studentId || '').toLowerCase();
-        if (!fullName.includes(q) && !sId.includes(q)) return false;
+        if (!fullName.includes(q) && !revName.includes(q) && !sId.includes(q)) return false;
       }
 
       return true;
@@ -751,7 +752,7 @@ export const BursarDashboard: React.FC = () => {
 
     const rows = debtorsList.map(({ student, status }) => [
       `"${student.studentId}"`,
-      `"${student.firstName} ${student.surname}"`,
+      `"${formatStudentFullName(student)}"`,
       `"${student.currentClass}"`,
       status.requiredFee,
       status.amountPaid,
@@ -1076,7 +1077,7 @@ export const BursarDashboard: React.FC = () => {
                     {debtorsList.map(({ student, status }, idx) => (
                       <tr key={`dbt_${student.id}_${student.studentId || ''}_${idx}`} className="hover:bg-slate-700/30 transition">
                         <td className="py-3.5 px-4 font-bold text-white">
-                          {student.firstName} {student.surname}
+                          {formatStudentFullName(student)}
                           {student.parentPhone && (
                             <span className="block text-[11px] font-normal text-slate-400 font-mono">
                               Parent: {student.parentPhone}
@@ -1385,7 +1386,7 @@ export const BursarDashboard: React.FC = () => {
                       if (scholarshipFilter === 'none' && status.scholarshipType !== 'none') return false;
                       if (searchQuery.trim()) {
                         const q = searchQuery.toLowerCase().trim();
-                        const name = `${student.firstName} ${student.surname}`.toLowerCase();
+                        const name = `${student.surname} ${student.firstName} ${student.middleName || ''} ${student.firstName} ${student.surname}`.toLowerCase();
                         const sId = (student.studentId || '').toLowerCase();
                         return name.includes(q) || sId.includes(q);
                       }
@@ -1394,7 +1395,7 @@ export const BursarDashboard: React.FC = () => {
                     .map(({ student, status }, idx) => (
                       <tr key={`allst_${student.id}_${student.studentId || ''}_${idx}`} className="hover:bg-slate-700/30 transition">
                         <td className="py-3.5 px-4 font-bold text-white">
-                          {student.firstName} {student.surname}
+                          {formatStudentFullName(student)}
                         </td>
                         <td className="py-3.5 px-4 font-mono text-emerald-400">
                           {student.studentId}
@@ -1699,7 +1700,7 @@ export const BursarDashboard: React.FC = () => {
                     if (selectedClass !== 'all' && !isSameClass(student.currentClass, selectedClass)) return false;
                     if (searchQuery.trim()) {
                       const q = searchQuery.toLowerCase().trim();
-                      const name = `${student.firstName} ${student.surname}`.toLowerCase();
+                      const name = `${student.surname} ${student.firstName} ${student.middleName || ''} ${student.firstName} ${student.surname}`.toLowerCase();
                       const sId = (student.studentId || '').toLowerCase();
                       return name.includes(q) || sId.includes(q);
                     }
@@ -1708,7 +1709,7 @@ export const BursarDashboard: React.FC = () => {
                   .map(({ student, status }, idx) => (
                     <tr key={`sch_hst_${student.id}_${student.studentId || ''}_${idx}`} className="hover:bg-slate-700/30 transition">
                       <td className="py-3.5 px-4 font-bold text-white">
-                        {student.firstName} {student.surname}
+                        {formatStudentFullName(student)}
                       </td>
                       <td className="py-3.5 px-4 font-mono text-emerald-400">
                         {student.studentId}
@@ -1833,7 +1834,7 @@ export const BursarDashboard: React.FC = () => {
               <div className="flex justify-between">
                 <span className="text-slate-400 font-medium">Scholar Name:</span>
                 <strong className="text-white text-sm">
-                  {paymentModal.student.firstName} {paymentModal.student.surname}
+                  {formatStudentFullName(paymentModal.student)}
                 </strong>
               </div>
               <div className="flex justify-between">
@@ -1989,7 +1990,7 @@ export const BursarDashboard: React.FC = () => {
               <div className="flex justify-between">
                 <span className="text-slate-400 font-medium">Scholar Name:</span>
                 <strong className="text-white text-sm">
-                  {editFeeModal.student.firstName} {editFeeModal.student.surname}
+                  {formatStudentFullName(editFeeModal.student)}
                 </strong>
               </div>
               <div className="flex justify-between">
@@ -2208,7 +2209,7 @@ export const BursarDashboard: React.FC = () => {
                 <div>
                   <span className="text-[10px] text-slate-400 uppercase font-semibold block">Scholar</span>
                   <strong className="text-white text-sm">
-                    {targetStudent.firstName} {targetStudent.surname}
+                    {formatStudentFullName(targetStudent)}
                   </strong>
                   <span className="text-[11px] text-emerald-400 font-mono block mt-0.5">
                     {targetStudent.studentId} • Class {targetClass}

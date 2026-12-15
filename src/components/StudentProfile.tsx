@@ -27,6 +27,7 @@ import {
   CreditCard,
   MapPin,
   Camera,
+  ExternalLink,
 } from 'lucide-react';
 import { Student, AssessmentRecord, Subject } from '../types/index.ts';
 import { fetchAllSubjectsUnified } from '../lib/subjectStore.ts';
@@ -60,6 +61,7 @@ import {
 import { FeeWithheldNotice } from './FeeWithheldNotice.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { EditStudentModal } from './EditStudentModal.tsx';
+import { OfficialStampSignature } from './OfficialStampSignature.tsx';
 import {
   isSecondaryClass,
   isSeniorSecondaryClass,
@@ -74,6 +76,7 @@ import {
   detectAssessmentExamPeriod,
   computeCumulativeCgpaForStudent,
   getClassCurriculumSubjects,
+  formatStudentFullName,
 } from '../constants/classes.ts';
 
 interface StudentProfileProps {
@@ -90,7 +93,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
   onAddScoreForStudent,
 }) => {
   const { token, user } = useAuth();
-  const authToken = token || sessionStorage.getItem('sqams_token') || '';
+  const authToken = token || sessionStorage.getItem('sqams_token') || localStorage.getItem('sqams_token') || '';
   const isStudent = user?.role === 'student' || Boolean(user?.studentId) || Boolean((user as any)?.studentProfile);
   const isBursar = user?.role === 'bursar';
   const hasAdminPrivileges =
@@ -114,7 +117,13 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
   const [subjectPerformance, setSubjectPerformance] = useState<Record<string, any[]>>({});
   const [loading, setLoading] = useState(!initialStudent);
   const [error, setError] = useState<string | null>(null);
-  const [profileTab, setProfileTab] = useState<'assessments' | 'mock-results' | 'printable-slip'>('assessments');
+  const [profileTab, setProfileTab] = useState<'assessments' | 'mock-results' | 'printable-slip'>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'slip' || params.get('period')) return 'printable-slip';
+    } catch (_) {}
+    return 'assessments';
+  });
 
   // Attendance State (Times school opened, Times present)
   interface AttendanceRecord {
@@ -124,12 +133,15 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     rate: number;
     session?: string;
     term?: string;
+    updatedAt?: string;
+    isDefault?: boolean;
   }
   const [attendance, setAttendance] = useState<AttendanceRecord>({
     timesOpened: 115,
     timesPresent: 110,
     timesAbsent: 5,
     rate: 95.7,
+    isDefault: true,
   });
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
   const [inputTimesOpened, setInputTimesOpened] = useState('115');
@@ -182,11 +194,36 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
   const [savingGuardian, setSavingGuardian] = useState(false);
 
   // Report Card Term & Exam Period Selection
-  const [selectedPrintTerm, setSelectedPrintTerm] = useState<'First Term' | 'Second Term' | 'Third Term'>('First Term');
-  const [selectedExamType, setSelectedExamType] = useState<'terminal' | 'midterm'>('terminal');
-  const hasUserSelectedPeriodRef = useRef<boolean>(false);
+  const [selectedPrintTerm, setSelectedPrintTerm] = useState<'First Term' | 'Second Term' | 'Third Term'>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('term');
+      if (p === 'First Term' || p === 'Second Term' || p === 'Third Term') return p;
+    } catch (_) {}
+    return 'First Term';
+  });
+  const [selectedExamType, setSelectedExamType] = useState<'terminal' | 'midterm'>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('period');
+      if (p === 'first-half' || p === 'midterm') return 'midterm';
+      if (p === 'terminal') return 'terminal';
+    } catch (_) {}
+    return 'terminal';
+  });
+  const hasUserSelectedPeriodRef = useRef<boolean>((() => {
+    try {
+      return Boolean(new URLSearchParams(window.location.search).get('period'));
+    } catch (_) {
+      return false;
+    }
+  })());
   // Assessment Ledger Screen Filter ('all' shows all terms without hiding any subjects)
   const [ledgerTermFilter, setLedgerTermFilter] = useState<'all' | 'First Term' | 'Second Term' | 'Third Term'>('all');
+
+  // Resumption Date (Terminal result card only)
+  const [resumptionDate, setResumptionDate] = useState<string>('');
+  const [resumptionDraft, setResumptionDraft] = useState<string>('');
+  const [editingResumptionDate, setEditingResumptionDate] = useState<boolean>(false);
+  const [savingResumptionDate, setSavingResumptionDate] = useState<boolean>(false);
 
   // Class Teacher & Principal Comment State
   const [assignedClassTeacher, setAssignedClassTeacher] = useState<{ teacherId: string | number; teacherName: string; className: string } | null>(null);
@@ -378,24 +415,24 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           } catch (_) {}
         }
 
-        // Load School Attendance record (prefer data directly from /api/students/:id if available)
+        // Load School Attendance record: compare explicit saved records (localStorage vs server) & never let server isDefault overwrite saved values
         try {
-          let loadedAtt: any = initialAttendance || null;
           const targetId = resolvedStudent.studentId || resolvedStudent.id;
-          if (!loadedAtt) {
-            const rawAtt = localStorage.getItem('fis_student_attendance_v1') || localStorage.getItem('fis_attendance_records_v1');
-            if (rawAtt) {
-              try {
-                const parsed = JSON.parse(rawAtt);
-                const k1 = String(resolvedStudent.studentId || '').toUpperCase().trim();
-                const k2 = String(resolvedStudent.id || '').trim();
-                if (k1 && parsed[k1]) loadedAtt = parsed[k1];
-                else if (k2 && parsed[k2]) loadedAtt = parsed[k2];
-              } catch (_) {}
-            }
+          let serverAtt: any = initialAttendance || null;
+          let localAtt: any = null;
+
+          const rawAtt = localStorage.getItem('fis_student_attendance_v1') || localStorage.getItem('fis_attendance_records_v1');
+          if (rawAtt) {
+            try {
+              const parsed = JSON.parse(rawAtt);
+              const k1 = String(resolvedStudent.studentId || '').toUpperCase().trim();
+              const k2 = String(resolvedStudent.id || '').trim();
+              if (k1 && parsed[k1]) localAtt = parsed[k1];
+              else if (k2 && parsed[k2]) localAtt = parsed[k2];
+            } catch (_) {}
           }
 
-          if (!loadedAtt) {
+          if (!serverAtt || serverAtt.isDefault) {
             try {
               const attRes = await fetch(`/api/students/${encodeURIComponent(String(targetId))}/attendance`, {
                 headers: { Authorization: `Bearer ${authToken}` },
@@ -403,15 +440,31 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               if (attRes.ok) {
                 const attData = await attRes.json();
                 if (attData && attData.attendance) {
-                  loadedAtt = attData.attendance;
+                  serverAtt = attData.attendance;
                 }
               }
             } catch (_) {}
           }
 
-          if (loadedAtt && loadedAtt.timesOpened !== undefined) {
-            const opened = Math.max(0, Number(loadedAtt.timesOpened) || 0);
-            const present = Math.min(opened, Math.max(0, Number(loadedAtt.timesPresent) || 0));
+          let chosenAtt: any = null;
+          const serverIsExplicit = serverAtt && serverAtt.timesOpened !== undefined && !serverAtt.isDefault;
+          const localIsExplicit = localAtt && localAtt.timesOpened !== undefined && !localAtt.isDefault;
+
+          if (localIsExplicit && serverIsExplicit) {
+            const localTime = localAtt.updatedAt ? new Date(localAtt.updatedAt).getTime() : 0;
+            const serverTime = serverAtt.updatedAt ? new Date(serverAtt.updatedAt).getTime() : 0;
+            chosenAtt = localTime >= serverTime ? localAtt : serverAtt;
+          } else if (localIsExplicit) {
+            chosenAtt = localAtt;
+          } else if (serverIsExplicit) {
+            chosenAtt = serverAtt;
+          } else {
+            chosenAtt = localAtt || serverAtt;
+          }
+
+          if (chosenAtt && chosenAtt.timesOpened !== undefined) {
+            const opened = Math.max(0, Number(chosenAtt.timesOpened) || 0);
+            const present = Math.min(opened, Math.max(0, Number(chosenAtt.timesPresent) || 0));
             const absent = Math.max(0, opened - present);
             const rate = opened > 0 ? Math.round((present / opened) * 1000) / 10 : 0;
             setAttendance({
@@ -419,9 +472,13 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               timesPresent: present,
               timesAbsent: absent,
               rate,
-              session: loadedAtt.session || resolvedStudent.session || '2026/2027',
-              term: loadedAtt.term || 'First Term',
+              session: chosenAtt.session || resolvedStudent.session || '2026/2027',
+              term: chosenAtt.term || 'First Term',
+              updatedAt: chosenAtt.updatedAt,
+              isDefault: Boolean(chosenAtt.isDefault),
             });
+            setInputTimesOpened(String(opened));
+            setInputTimesPresent(String(present));
           }
         } catch (_) {}
 
@@ -805,6 +862,85 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
     };
   }, [studentIdOrId, initialStudent?.id, initialStudent?.studentId, token]);
 
+  // Load & sync School Resumption Date (Terminal Result Card)
+  useEffect(() => {
+    const sess = student?.session || '2026/2027';
+    const key = `${sess}__${selectedPrintTerm}`.toLowerCase();
+
+    const loadResumption = async () => {
+      try {
+        const raw = localStorage.getItem('fis_resumption_dates_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed[key] !== undefined) {
+            setResumptionDate(parsed[key]);
+            setResumptionDraft(parsed[key]);
+          }
+        }
+      } catch (_) {}
+
+      if (authToken) {
+        try {
+          const res = await fetch(
+            `/api/school-settings/resumption?session=${encodeURIComponent(sess)}&term=${encodeURIComponent(selectedPrintTerm)}`,
+            { headers: { Authorization: `Bearer ${authToken}` } }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data.resumptionDate === 'string' && data.resumptionDate.trim() !== '') {
+              setResumptionDate(data.resumptionDate);
+              setResumptionDraft(data.resumptionDate);
+              try {
+                const raw = localStorage.getItem('fis_resumption_dates_v1');
+                const map = raw ? JSON.parse(raw) : {};
+                map[key] = data.resumptionDate;
+                localStorage.setItem('fis_resumption_dates_v1', JSON.stringify(map));
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
+    };
+
+    loadResumption();
+
+    const handleResumptionEvent = () => loadResumption();
+    window.addEventListener('fis:resumption-updated', handleResumptionEvent);
+    return () => window.removeEventListener('fis:resumption-updated', handleResumptionEvent);
+  }, [student?.session, selectedPrintTerm, authToken]);
+
+  const handleSaveResumptionDate = async () => {
+    const sess = student?.session || '2026/2027';
+    const key = `${sess}__${selectedPrintTerm}`.toLowerCase();
+    const cleaned = resumptionDraft.trim();
+    setSavingResumptionDate(true);
+    try {
+      setResumptionDate(cleaned);
+      try {
+        const raw = localStorage.getItem('fis_resumption_dates_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        map[key] = cleaned;
+        localStorage.setItem('fis_resumption_dates_v1', JSON.stringify(map));
+      } catch (_) {}
+
+      await fetch('/api/school-settings/resumption', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ session: sess, term: selectedPrintTerm, resumptionDate: cleaned }),
+      });
+
+      window.dispatchEvent(new CustomEvent('fis:resumption-updated'));
+      setEditingResumptionDate(false);
+    } catch (_) {
+      setEditingResumptionDate(false);
+    } finally {
+      setSavingResumptionDate(false);
+    }
+  };
+
   // Open Edit Assessment Modal
   const handleOpenEdit = (a: AssessmentRecord) => {
     let parsedCa = '';
@@ -989,6 +1125,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
       const present = Math.min(opened, Math.max(0, Number(inputTimesPresent) || 0));
       const absent = Math.max(0, opened - present);
       const rate = opened > 0 ? Math.round((present / opened) * 1000) / 10 : 0;
+      const nowIso = new Date().toISOString();
 
       const newAtt: AttendanceRecord = {
         timesOpened: opened,
@@ -996,16 +1133,20 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
         timesAbsent: absent,
         rate,
         session: student?.session || '2026/2027',
-        term: 'First Term',
+        term: selectedPrintTerm || 'First Term',
+        updatedAt: nowIso,
+        isDefault: false,
       };
 
       setAttendance(newAtt);
+      setInputTimesOpened(String(opened));
+      setInputTimesPresent(String(present));
 
       try {
         const rawAtt = localStorage.getItem('fis_student_attendance_v1');
         const attMap = rawAtt ? JSON.parse(rawAtt) : {};
-        const key1 = String(student?.studentId || '').toUpperCase();
-        const key2 = String(student?.id || '');
+        const key1 = String(student?.studentId || '').toUpperCase().trim();
+        const key2 = String(student?.id || '').trim();
         if (key1) attMap[key1] = newAtt;
         if (key2) attMap[key2] = newAtt;
         localStorage.setItem('fis_student_attendance_v1', JSON.stringify(attMap));
@@ -1016,12 +1157,13 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           timesOpened: opened,
           timesPresent: present,
-          session: student?.session,
+          session: student?.session || '2026/2027',
+          term: selectedPrintTerm || 'First Term',
           studentNumber: student?.studentId,
         }),
       });
@@ -1760,7 +1902,17 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
             </button>
           )}
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <a
+              href={`/?tab=student-profile&student=${encodeURIComponent(student.studentId || String(student.id))}&term=${encodeURIComponent(selectedPrintTerm)}&period=${selectedExamType === 'midterm' ? 'first-half' : 'terminal'}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition border border-indigo-500/30 shadow-md"
+              title="Open this scholar profile and result card in another tab"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
+              Open in New Tab
+            </a>
             <button
               onClick={() => {
                 setProfileTab('printable-slip');
@@ -1795,7 +1947,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                 className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition shadow-lg shadow-emerald-900/40 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4 text-amber-300" />
-                Add Score for {student.firstName}
+                Add Score for {formatStudentFullName(student)}
               </button>
             )}
           </div>
@@ -1811,7 +1963,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               <div>
                 <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
                   <span>
-                    Welcome back, <strong className="text-amber-300">{student.firstName} {student.surname}</strong>!
+                    Welcome back, <strong className="text-amber-300">{formatStudentFullName(student)}</strong>!
                   </span>
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
@@ -1910,8 +2062,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="text-2xl font-bold text-white tracking-tight">
-                    {student.firstName} {student.middleName ? student.middleName + ' ' : ''}
-                    {student.surname}
+                    {formatStudentFullName(student)}
                   </h1>
                   <span className="px-3 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-full text-xs font-semibold">
                     Class: {student.currentClass}
@@ -2211,7 +2362,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           (isStudent && isLockedForFees ? (
             <div className="space-y-4">
               <FeeWithheldNotice
-                studentName={`${student.firstName} ${student.surname}`}
+                studentName={formatStudentFullName(student)}
                 studentId={student.studentId}
                 reason={lockDetails?.reason || 'Outstanding tuition / school fees for the current academic session'}
                 breakdown={itemizedStatement}
@@ -2407,7 +2558,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   </div>
                 </div>
 
-                {/* GPA Breakdown Banner: First Half shows First Half GPA alone; Terminal shows Previous GPA, First Half GPA, Terminal GPA, and Cumulative GPA (answer only) */}
+                {/* GPA & Percentage Breakdown Banner: First Half shows First Half GPA & Avg alone; Terminal shows Previous GPA, First Half GPA, Terminal GPA, Cumulative GPA, Terminal %, and Cumulative % */}
                 {selectedExamType === 'midterm' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 text-xs">
                     <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40">
@@ -2420,15 +2571,15 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                     </div>
                     <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
                       <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                        First Half Average (100)
+                        First Half Average (%)
                       </span>
                       <strong className="text-sm font-mono font-black text-emerald-400 mt-0.5 block">
-                        {isSenior ? seniorAverageOver100 : juniorAverageSummary.averagePercentage}% (100)
+                        {`${(cumulativeCgpaRes.firstHalfPercentage ?? Number(seniorAverageOver100)).toFixed(1)}%`}
                       </strong>
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 px-5 py-3.5 bg-slate-950/85 border-b border-slate-800 text-xs">
                     <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
                       <span className="text-[10px] uppercase font-bold text-slate-400 block">
                         Previous GPA
@@ -2465,6 +2616,26 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       </span>
                       <strong className="text-sm font-mono font-black text-emerald-400 mt-0.5 block">
                         {`${cumulativeCgpaRes.cgpa.toFixed(2)} / 5.00`}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <span className="text-[10px] uppercase font-bold text-amber-300 block">
+                        Terminal Percentage
+                      </span>
+                      <strong className="text-sm font-mono font-black text-amber-300 mt-0.5 block">
+                        {cumulativeCgpaRes.terminalPercentage !== null
+                          ? `${cumulativeCgpaRes.terminalPercentage.toFixed(1)}%`
+                          : `${seniorAverageOver100}%`}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40">
+                      <span className="text-[10px] uppercase font-bold text-emerald-300 block">
+                        Cumulative Percentage
+                      </span>
+                      <strong className="text-sm font-mono font-black text-emerald-400 mt-0.5 block">
+                        {cumulativeCgpaRes.cumulativePercentage !== null
+                          ? `${cumulativeCgpaRes.cumulativePercentage.toFixed(1)}%`
+                          : `${seniorAverageOver100}%`}
                       </strong>
                     </div>
                   </div>
@@ -2720,7 +2891,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           (isStudent && isLockedForFees ? (
             <div className="space-y-4">
               <FeeWithheldNotice
-                studentName={`${student.firstName} ${student.surname}`}
+                studentName={formatStudentFullName(student)}
                 studentId={student.studentId}
                 reason={lockDetails?.reason || 'Outstanding tuition / school fees for the current academic session'}
                 breakdown={itemizedStatement}
@@ -2778,9 +2949,63 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       Terminal Score
                     </button>
                   </div>
+
+                  {/* Resumption Date Control (Terminal Result Card Only) */}
+                  {selectedExamType === 'terminal' && canManageScores && (
+                    <div className="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs">
+                      <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="text-slate-400 font-semibold">Resumption Date:</span>
+                      {editingResumptionDate ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={resumptionDraft}
+                            onChange={(e) => setResumptionDraft(e.target.value)}
+                            placeholder="e.g. 12 Jan 2027"
+                            className="w-32 bg-slate-800 border border-amber-500/50 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSaveResumptionDate}
+                            disabled={savingResumptionDate}
+                            className="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold text-[11px] cursor-pointer"
+                          >
+                            {savingResumptionDate ? '...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingResumptionDate(false)}
+                            className="px-1.5 py-1 text-slate-400 hover:text-white text-[11px] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumptionDraft(resumptionDate);
+                            setEditingResumptionDate(true);
+                          }}
+                          className="text-amber-300 hover:text-amber-200 font-bold underline decoration-dotted cursor-pointer"
+                        >
+                          {resumptionDate || 'Set Resumption Date'}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={`/?tab=student-profile&student=${encodeURIComponent(student.studentId || String(student.id))}&term=${encodeURIComponent(selectedPrintTerm)}&period=${selectedExamType === 'midterm' ? 'first-half' : 'terminal'}&view=slip`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-700 text-indigo-300 border border-indigo-500/40 text-xs font-bold rounded-xl shadow flex items-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open in New Tab
+                  </a>
                   <button
                     type="button"
                     onClick={() => {
@@ -2808,7 +3033,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                 </div>
               </div>
 
-              {/* Print Stylesheet for Single Report Card: Portrait, strictly 1 page */}
+              {/* Print Stylesheet for Single Report Card: Portrait, clean without clipping */}
               <style dangerouslySetInnerHTML={{
                 __html: `
                   @page {
@@ -2823,42 +3048,39 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       print-color-adjust: exact !important;
                     }
                     .report-card-single-page {
-                      page-break-inside: avoid !important;
-                      break-inside: avoid !important;
-                      page-break-after: avoid !important;
-                      break-after: avoid !important;
                       border: none !important;
                       box-shadow: none !important;
                       margin: 0 !important;
-                      padding: 2mm 0 !important;
+                      padding: 1.5mm 0 !important;
                       background: white !important;
                       color: black !important;
-                      max-height: 286mm !important;
                       box-sizing: border-box !important;
-                      overflow: hidden !important;
+                      overflow: visible !important;
+                      height: auto !important;
+                      max-height: none !important;
                     }
                   }
                 `
               }} />
 
               {/* OFFICIAL REPORT CARD SHEET */}
-              <div className="report-card-single-page bg-slate-900 border-2 border-slate-700 rounded-3xl p-6 sm:p-10 shadow-2xl relative overflow-hidden print:p-0 print:border-none print:shadow-none print:bg-white print:text-black">
+              <div className="report-card-single-page bg-slate-900 border-2 border-slate-700 rounded-3xl p-6 sm:p-10 shadow-2xl relative overflow-hidden print:overflow-visible print:p-0 print:border-none print:shadow-none print:bg-white print:text-black">
                 {/* 1. Header with BOTH School Logos Boldly Placed */}
-                <div className="flex items-center justify-between pb-6 border-b-2 border-emerald-600 print:border-black gap-4 sm:gap-6 print:pb-1.5 print:gap-2">
+                <div className="flex items-center justify-between pb-6 border-b-2 border-emerald-600 print:border-black gap-4 sm:gap-6 print:pb-1 print:gap-2">
                   <img
                     src={FIS_LOGOS.crest}
                     alt="Fenster International School Crest"
-                    className="h-20 sm:h-24 print:h-12 w-auto object-contain shrink-0 filter drop-shadow-md"
+                    className="h-20 sm:h-24 print:h-11 w-auto object-contain shrink-0 filter drop-shadow-md"
                   />
 
                   <div className="flex flex-col items-center text-center flex-1 px-2">
-                    <h2 className="text-xl sm:text-2xl lg:text-3xl print:text-[15px] font-black text-white print:text-black tracking-tight uppercase leading-tight">
+                    <h2 className="text-xl sm:text-2xl lg:text-3xl print:text-[14px] font-black text-white print:text-black tracking-tight uppercase leading-tight">
                       Fenster International School
                     </h2>
-                    <span className="text-xs sm:text-sm print:text-[9.5px] text-amber-400 print:text-slate-800 font-extrabold uppercase tracking-wider mt-1 print:mt-0.5">
+                    <span className="text-xs sm:text-sm print:text-[9px] text-amber-400 print:text-slate-800 font-extrabold uppercase tracking-wider mt-1 print:mt-0.5">
                       Excellence in Academics & Moral Discipline • Official Examination Registry
                     </span>
-                    <span className="text-[11px] print:text-[8.5px] text-slate-300 print:text-slate-700 mt-0.5 print:mt-0">
+                    <span className="text-[11px] print:text-[8px] text-slate-300 print:text-slate-700 mt-0.5 print:mt-0">
                       Accredited Basic & Senior Secondary Comprehensive Education
                     </span>
                     <span className="text-[11px] sm:text-xs print:text-[8px] font-semibold text-emerald-400 print:text-black mt-1 print:mt-0.5 flex items-center justify-center gap-1.5">
@@ -2870,24 +3092,24 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   <img
                     src={FIS_LOGOS.full}
                     alt="Fenster International School Brand Logo"
-                    className="h-14 sm:h-20 print:h-9 w-auto object-contain shrink-0 filter drop-shadow-md"
+                    className="h-14 sm:h-20 print:h-8 w-auto object-contain shrink-0 filter drop-shadow-md"
                   />
                 </div>
 
                 {/* 2. Student Name & Designated Season/Term with Official Passport Photo Frame */}
                 <div className="flex items-center justify-between my-6 pb-4 border-b border-slate-800 print:border-slate-300 print:my-1 print:pb-1 gap-4">
                   <div className="flex-1 text-center sm:text-left print:text-left">
-                    <h1 className="text-2xl sm:text-3xl print:text-[15px] font-black text-white print:text-black tracking-tight uppercase print:leading-tight">
-                      {student.firstName} {student.middleName ? student.middleName + ' ' : ''}{student.surname}
+                    <h1 className="text-2xl sm:text-3xl print:text-[14px] font-black text-white print:text-black tracking-tight uppercase print:leading-tight">
+                      {formatStudentFullName(student)}
                     </h1>
 
                     {/* Season/Term in Nigerian Academic Format under name */}
-                    <div className="text-sm sm:text-base print:text-[10.5px] font-bold text-amber-400 print:text-emerald-900 mt-1 print:mt-0.5 uppercase tracking-wide">
-                      {selectedPrintTerm} {student.session || '2026/2027'} {selectedPrintTerm}{' '}
+                    <div className="text-sm sm:text-base print:text-[10px] font-bold text-amber-400 print:text-emerald-900 mt-1 print:mt-0.5 uppercase tracking-wide">
+                      {selectedPrintTerm} {student.session || '2026/2027'}{' '}
                       {selectedExamType === 'midterm' ? 'First Half Exam' : 'Terminal Exam'}
                     </div>
 
-                    <div className="text-xs print:text-[9px] text-slate-400 print:text-slate-600 font-mono mt-0.5 print:mt-0">
+                    <div className="text-xs print:text-[8.5px] text-slate-400 print:text-slate-600 font-mono mt-0.5 print:mt-0">
                       Admission Number: {student.studentId}
                     </div>
                   </div>
@@ -2913,7 +3135,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Student Details Row: First Half Result shows First Half GPA alone; Terminal Result shows Previous GPA, First Half GPA, Terminal GPA, and Cumulative GPA (answer only) */}
+                {/* 3. Student Details Row: First Half Result shows First Half GPA & First Half % alone; Terminal Result shows Resumption Date column + GPAs + Terminal % & Cumulative % */}
                 {selectedExamType === 'midterm' ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 p-4 bg-slate-950/80 print:bg-slate-100 rounded-2xl border border-slate-800 print:border-slate-300 text-xs print:my-1 print:p-1.5 print:gap-1 print:grid-cols-4 print:text-[8.5px] print:rounded-lg">
                     <div>
@@ -2921,7 +3143,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                         Scholar Name
                       </span>
                       <strong className="text-white print:text-black text-sm print:text-[9px]">
-                        {student.firstName} {student.surname}
+                        {formatStudentFullName(student)}
                       </strong>
                     </div>
 
@@ -2964,10 +3186,10 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
 
                     <div className="col-span-2">
                       <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
-                        Class Average (100)
+                        First Half Percentage
                       </span>
                       <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-sm print:text-[9px]">
-                        {isSenior ? seniorAverageOver100 : juniorAverageSummary.averagePercentage}% <span className="text-[10px] print:text-[7.5px] font-normal text-slate-400 print:text-slate-600">(100)</span>
+                        {`${(cumulativeCgpaRes.firstHalfPercentage ?? Number(seniorAverageOver100)).toFixed(1)}%`}
                       </strong>
                     </div>
                   </div>
@@ -2978,7 +3200,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                         Scholar Name
                       </span>
                       <strong className="text-white print:text-black text-sm print:text-[9px]">
-                        {student.firstName} {student.surname}
+                        {formatStudentFullName(student)}
                       </strong>
                     </div>
 
@@ -3000,12 +3222,13 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       </strong>
                     </div>
 
+                    {/* Top-Page Resumption Date Column (Terminal Result Card ONLY) */}
                     <div>
                       <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
-                        Class Average (100)
+                        Resumption Date
                       </span>
-                      <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-sm print:text-[9px]">
-                        {isSenior ? seniorAverageOver100 : juniorAverageSummary.averagePercentage}% <span className="text-[10px] print:text-[7.5px] font-normal text-slate-400 print:text-slate-600">(100)</span>
+                      <strong className="text-amber-300 print:text-black font-bold text-sm print:text-[9px]">
+                        {resumptionDate && resumptionDate.trim() !== '' ? resumptionDate.trim() : '________________'}
                       </strong>
                     </div>
 
@@ -3051,22 +3274,55 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                         {`${cumulativeCgpaRes.cgpa.toFixed(2)} / 5.00`}
                       </strong>
                     </div>
+
+                    {/* Row 3: Terminal Percentage | Cumulative Percentage | Guidance Detail */}
+                    <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                      <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                        Terminal Percentage
+                      </span>
+                      <strong className="text-amber-300 print:text-amber-900 font-mono font-black text-sm print:text-[9px]">
+                        {cumulativeCgpaRes.terminalPercentage !== null
+                          ? `${cumulativeCgpaRes.terminalPercentage.toFixed(1)}%`
+                          : `${seniorAverageOver100}%`}
+                      </strong>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                      <span className="text-emerald-400 print:text-emerald-900 block text-[10px] print:text-[7.5px] uppercase font-extrabold">
+                        Cumulative Percentage
+                      </span>
+                      <strong className="text-emerald-400 print:text-emerald-900 font-mono font-black text-sm print:text-[9.5px]">
+                        {cumulativeCgpaRes.cumulativePercentage !== null
+                          ? `${cumulativeCgpaRes.cumulativePercentage.toFixed(1)}%`
+                          : `${seniorAverageOver100}%`}
+                      </strong>
+                    </div>
+
+                    <div className="col-span-2 pt-2 border-t border-slate-800/80 print:border-slate-300 print:pt-1">
+                      <span className="text-slate-400 print:text-slate-600 block text-[10px] print:text-[7.5px] uppercase font-semibold">
+                        Guidance Detail (Parent / Guardian)
+                      </span>
+                      <strong className="text-white print:text-black print:text-[9px] truncate block">
+                        {student.parentName || 'Parent / Guardian on File'}{' '}
+                        {student.parentPhone ? `• ${student.parentPhone}` : ''}
+                      </strong>
+                    </div>
                   </div>
                 )}
 
                 {/* 4. Official Academic Scores Table */}
                 <div className="overflow-x-auto my-6 print:my-1">
-                  <table className="w-full text-left text-xs print:text-[8px] border-collapse border border-slate-800 print:border-black">
-                    <thead className="bg-slate-800 print:bg-slate-200 text-slate-300 print:text-black font-bold uppercase text-[11px] print:text-[7.5px]">
+                  <table className="w-full text-left text-xs print:text-[7.5px] border-collapse border border-slate-800 print:border-black">
+                    <thead className="bg-slate-800 print:bg-slate-200 text-slate-300 print:text-black font-bold uppercase text-[11px] print:text-[7px]">
                       <tr>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1 border border-slate-700 print:border-black text-center w-8">#</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1.5 border border-slate-700 print:border-black">Subject</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1 border border-slate-700 print:border-black text-center w-8">Unit</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1.5 border border-slate-700 print:border-black text-right">CA (40)</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1.5 border border-slate-700 print:border-black text-right">Exam (60)</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1.5 border border-slate-700 print:border-black text-right font-black">Total (100)</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1 border border-slate-700 print:border-black text-center">Grade</th>
-                        <th className="py-2.5 px-3 print:py-0.5 print:px-1 border border-slate-700 print:border-black text-center">Point</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1 border border-slate-700 print:border-black text-center w-8">#</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1.5 border border-slate-700 print:border-black">Subject</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1 border border-slate-700 print:border-black text-center w-8">Unit</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1.5 border border-slate-700 print:border-black text-right">CA (40)</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1.5 border border-slate-700 print:border-black text-right">Exam (60)</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1.5 border border-slate-700 print:border-black text-right font-black">Total (100)</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1 border border-slate-700 print:border-black text-center">Grade</th>
+                        <th className="py-2.5 px-3 print:py-[1px] print:px-1 border border-slate-700 print:border-black text-center">Point</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-700 print:divide-black text-slate-200 print:text-black">
@@ -3079,30 +3335,30 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       ) : (
                         scoredSubjectRows.map((r, idx) => (
                           <tr key={`grp_sub_${r.subjectId || r.subjectCode}_${idx}`} className="print:leading-tight">
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1 text-center font-mono border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1 text-center font-mono border border-slate-800 print:border-black">
                               {idx + 1}
                             </td>
                             {/* Subject title */}
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1.5 font-semibold text-white print:text-black border border-slate-800 print:border-black truncate max-w-[200px]">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1.5 font-semibold text-white print:text-black border border-slate-800 print:border-black truncate max-w-[200px]">
                               {r.subjectName}
                             </td>
                             {/* Unit column: 2 alone, no 2U */}
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1 text-center font-mono font-bold text-amber-300 print:text-black border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1 text-center font-mono font-bold text-amber-300 print:text-black border border-slate-800 print:border-black">
                               2
                             </td>
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono border border-slate-800 print:border-black">
                               {r.caScore !== null ? r.caScore : '—'}
                             </td>
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono border border-slate-800 print:border-black">
                               {r.examScore !== null ? r.examScore : '—'}
                             </td>
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1.5 text-right font-mono font-black text-white print:text-black text-sm print:text-[8.5px] border border-slate-800 print:border-black bg-slate-950/40 print:bg-slate-100">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1.5 text-right font-mono font-black text-white print:text-black text-sm print:text-[8px] border border-slate-800 print:border-black bg-slate-950/40 print:bg-slate-100">
                               {r.totalScore}
                             </td>
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1 text-center font-bold border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1 text-center font-bold border border-slate-800 print:border-black">
                               {r.grade}
                             </td>
-                            <td className="py-2.5 px-3 print:py-0.5 print:px-1 text-center font-mono font-bold text-amber-400 print:text-black border border-slate-800 print:border-black">
+                            <td className="py-2.5 px-3 print:py-[1px] print:px-1 text-center font-mono font-bold text-amber-400 print:text-black border border-slate-800 print:border-black">
                               {getGradePointLabel(r.totalScore)}
                             </td>
                           </tr>
@@ -3110,8 +3366,8 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                       )}
                     </tbody>
                   </table>
-                  <div className="mt-2 px-3 py-1.5 bg-slate-950/80 print:bg-slate-100 border border-slate-800 print:border-black rounded-lg text-[10px] print:text-[7px] font-bold text-slate-300 print:text-black text-center tracking-tight">
-                    GRADING KEY: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 = CARRY OVER
+                  <div className="mt-2 print:mt-1 px-3 py-1.5 print:py-0.5 bg-slate-950/80 print:bg-slate-100 border border-slate-800 print:border-black rounded-lg text-[10px] print:text-[6.5px] font-bold text-slate-300 print:text-black text-center tracking-tight">
+                    GRADING KEY: A1 = 5 point • B2 = 4 point • B3 = 4 point • C4 = 3 point • C5 = 3 point • C6 = 3 point • D7 = 2 point • E8 = 1 point • F9 (≤40) = POOR PERFORMANCE
                   </div>
                 </div>
 
@@ -3253,34 +3509,11 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                   </div>
                 </div>
 
-                {/* 6. Official Signature: School Principal */}
-                <div className="mt-8 pt-6 print:mt-1.5 print:pt-1 border-t-2 border-slate-700 print:border-black flex flex-col sm:flex-row justify-between items-center text-xs text-slate-400 print:text-slate-800 gap-6 print:gap-2">
-                  <div className="flex items-center gap-3 print:gap-1.5">
-                    <ShieldCheck className="w-8 h-8 print:w-5 print:h-5 text-emerald-400 print:text-black shrink-0" />
-                    <div>
-                      <strong className="text-white print:text-black block text-sm print:text-[8.5px]">
-                        Fenster International School Official Registry
-                      </strong>
-                      <span className="text-[11px] print:text-[7.5px] text-slate-400 print:text-slate-600">
-                        Validated against Institutional Master Ledger • Issued on {new Date().toLocaleDateString('en-GB')}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-end justify-end text-center">
-                    <div className="flex flex-col items-center">
-                      <img
-                        src="https://i.ibb.co/MzHp6Yt/Whats-App-Image-2026-10-02-at-11-29-34-AM.jpg"
-                        alt="School Principal Signature"
-                        className="h-12 print:h-6 w-auto object-contain mb-1 print:mb-0.5 filter contrast-125 print:mix-blend-multiply"
-                      />
-                      <div className="w-36 print:w-24 border-b border-slate-600 print:border-black mb-1.5 print:mb-0.5" />
-                      <span className="text-[11px] print:text-[7.5px] font-bold uppercase tracking-wider text-slate-300 print:text-black block">
-                        School Principal
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                {/* 6. Official School Stamp, Next Term Begins (Terminal Only) & School Principal Signature */}
+                <OfficialStampSignature
+                  isTerminal={selectedExamType === 'terminal'}
+                  resumptionDate={resumptionDate}
+                />
               </div>
             </div>
           ))}
@@ -3423,7 +3656,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
               <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700 space-y-1">
                 <span className="text-slate-400 block font-medium">Scholar Details:</span>
                 <p className="font-bold text-white text-sm">
-                  {student.firstName} {student.surname}
+                  {formatStudentFullName(student)}
                 </p>
                 <p className="text-emerald-400 font-mono text-xs">
                   {student.studentId} • Class {student.currentClass} • {student.session || '2026/2027'}
@@ -3605,7 +3838,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
                 <div>
                   <span className="text-[10px] text-slate-400 uppercase font-semibold block">Scholar Name</span>
                   <strong className="text-white text-sm">
-                    {student.firstName} {student.surname}
+                    {formatStudentFullName(student)}
                   </strong>
                   <span className="text-[11px] text-emerald-400 font-mono block mt-0.5">
                     {student.studentId} • {student.currentClass}
@@ -3747,7 +3980,7 @@ export const StudentProfile: React.FC<StudentProfileProps> = ({
           isOpen={photoModalOpen}
           onClose={() => setPhotoModalOpen(false)}
           onPhotoSaved={handleSaveStudentPhoto}
-          title={`Passport Photo • ${student.firstName} ${student.surname}`}
+          title={`Passport Photo • ${formatStudentFullName(student)}`}
           subtitle={`Student ID: ${student.studentId} (${student.currentClass})`}
           currentPhotoUrl={studentPhoto}
         />

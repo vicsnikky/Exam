@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   MessageSquare,
   GraduationCap,
+  ExternalLink,
 } from 'lucide-react';
 import { Subject } from '../types/index.ts';
 import { SCHOOL_CLASSES, calculateSubjectGrade, getGradePointLabel } from '../constants/classes.ts';
@@ -608,19 +609,32 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
                     {results.map((r, idx) => (
                       <tr key={`rv_res_${r.id}_${idx}`} className="hover:bg-slate-700/30 transition">
                         <td className="py-3.5 px-4">
-                          <span
-                            onClick={() => onSelectStudent?.({
-                              id: r.studentDbId || r.studentId,
-                              studentId: r.studentId,
-                              firstName: r.studentName?.split(' ')[0] || r.studentName,
-                              surname: r.studentName?.split(' ').slice(1).join(' ') || '',
-                              currentClass: r.class,
-                            })}
-                            className={`font-semibold text-white block ${onSelectStudent ? 'cursor-pointer hover:text-emerald-400 hover:underline transition' : ''}`}
-                            title={onSelectStudent ? `Click to view ${r.studentName}'s complete student profile` : undefined}
-                          >
-                            {r.studentName}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              onClick={() => onSelectStudent?.({
+                                id: r.studentDbId || r.studentId,
+                                studentId: r.studentId,
+                                firstName: r.studentName?.split(' ')[0] || r.studentName,
+                                surname: r.studentName?.split(' ').slice(1).join(' ') || '',
+                                currentClass: r.class,
+                              })}
+                              className={`font-semibold text-white block ${onSelectStudent ? 'cursor-pointer hover:text-emerald-400 hover:underline transition' : ''}`}
+                              title={onSelectStudent ? `Click to view ${r.studentName}'s complete student profile` : undefined}
+                            >
+                              {r.studentName}
+                            </span>
+                            {r.studentId && (
+                              <a
+                                href={`/?tab=student-profile&student=${encodeURIComponent(r.studentId)}&term=${encodeURIComponent(r.term || 'First Term')}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open student result & profile in new tab"
+                                className="p-0.5 text-emerald-400 hover:text-white rounded hover:bg-slate-700/60"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
                           <span className="font-mono text-emerald-400 text-[11px]">{r.studentId}</span>
                           {(r.parentName || r.parentPhone) && (
                             <span className="text-[10px] text-slate-400 block mt-0.5">

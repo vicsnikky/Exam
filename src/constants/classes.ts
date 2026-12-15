@@ -99,6 +99,22 @@ export function isSecondaryClass(className?: string | null): boolean {
   );
 }
 
+// Format student / user name strictly as: Surname, First Name Middle Name
+export function formatStudentFullName(person?: {
+  surname?: string | null;
+  lastName?: string | null;
+  firstName?: string | null;
+  middleName?: string | null;
+} | null): string {
+  if (!person) return '';
+  const sur = (person.surname || person.lastName || '').trim();
+  const first = (person.firstName || '').trim();
+  const mid = (person.middleName || '').trim();
+  const rest = [first, mid].filter(Boolean).join(' ');
+  if (sur && rest) return `${sur}, ${rest}`;
+  return sur || rest;
+}
+
 // Grade calculation helper (WAEC / NECO / National Curriculum Standard)
 export function calculateSubjectGrade(totalScore: number): string {
   if (totalScore >= 75) return 'A1';
@@ -108,7 +124,7 @@ export function calculateSubjectGrade(totalScore: number): string {
   if (totalScore >= 55) return 'C5';
   if (totalScore >= 50) return 'C6';
   if (totalScore >= 45) return 'D7';
-  if (totalScore >= 40) return 'E8';
+  if (totalScore > 40) return 'E8';
   return 'F9';
 }
 
@@ -143,11 +159,11 @@ export function isSeniorSecondaryClass(className?: string | null): boolean {
 // C6 = 3 point
 // D7 = 2 point
 // E8 = 1 point
-// F9 = CARRY OVER
+// F9 (<=40) = POOR PERFORMANCE
 export interface GradePoint5Result {
   grade: string;
   gradePoint: number; // 0.0 to 5.0
-  pointLabel: string; // gradePoint * units: '10', '8', '6', '4', '2', or 'CARRY OVER'
+  pointLabel: string; // gradePoint * units: '10', '8', '6', '4', '2', or 'POOR PERFORMANCE'
   units: number; // strictly 2 units per subject
   qualityPoints: number; // units * gradePoint
   remark: string;
@@ -156,7 +172,7 @@ export interface GradePoint5Result {
 export function calculateGradePoint5(totalScore: number, units: number = 2): GradePoint5Result {
   let grade = 'F9';
   let gradePoint = 0.0;
-  let pointLabel = 'CARRY OVER';
+  let pointLabel = 'POOR PERFORMANCE';
 
   if (totalScore >= 75) {
     grade = 'A1';
@@ -186,14 +202,14 @@ export function calculateGradePoint5(totalScore: number, units: number = 2): Gra
     grade = 'D7';
     gradePoint = 2.0;
     pointLabel = String(2 * units);
-  } else if (totalScore >= 40) {
+  } else if (totalScore > 40) {
     grade = 'E8';
     gradePoint = 1.0;
     pointLabel = String(1 * units);
   } else {
     grade = 'F9';
     gradePoint = 0.0;
-    pointLabel = 'CARRY OVER';
+    pointLabel = 'POOR PERFORMANCE';
   }
 
   return {
@@ -219,7 +235,7 @@ export function getGradePointLabel(gradeOrScore: string | number | null | undefi
   if (g === 'C4' || g === 'C5' || g === 'C6' || g === 'C') return String(3 * units);
   if (g === 'D7' || g === 'D') return String(2 * units);
   if (g === 'E8' || g === 'E') return String(1 * units);
-  if (g === 'F9' || g === 'F') return 'CARRY OVER';
+  if (g === 'F9' || g === 'F') return 'POOR PERFORMANCE';
   const num = Number(g);
   if (!isNaN(num)) {
     return calculateGradePoint5(num, units).pointLabel;
@@ -487,6 +503,9 @@ export interface CumulativeCgpaResult {
   firstHalfGpa: number | null;
   terminalGpa: number | null;
   currentPeriodGpa: number;
+  firstHalfPercentage: number | null;
+  terminalPercentage: number | null;
+  cumulativePercentage: number | null;
   formulaBreakdown: string;
   totalUnits: number;
   totalQualityPoints: number;
@@ -739,6 +758,14 @@ export function computeCumulativeCgpaForStudent(params: {
     return calculateCgpa(entries).cgpa;
   };
 
+  // Helper to compute the average percentage of a single stage (returns null if no subjects recorded)
+  const getSingleStagePercentage = (stNum: number): number | null => {
+    const entries = getEntriesForStage(stNum);
+    if (entries.length === 0) return null;
+    const sum = entries.reduce((acc, e) => acc + (Number(e.totalScore) || 0), 0);
+    return Math.round((sum / entries.length) * 10) / 10;
+  };
+
   // Determine current term's First Half stage, Terminal stage, and prior term stages
   const termIndex = Math.ceil(currentStage / 2); // 1 = First Term, 2 = Second Term, 3 = Third Term
   const termFirstHalfStage = (termIndex - 1) * 2 + 1; // 1, 3, or 5
@@ -750,6 +777,12 @@ export function computeCumulativeCgpaForStudent(params: {
 
   const firstHalfGpa = getSingleStageGpa(termFirstHalfStage);
   const terminalGpa = getSingleStageGpa(termTerminalStage);
+  const firstHalfPercentage = getSingleStagePercentage(termFirstHalfStage);
+  const terminalPercentage = getSingleStagePercentage(termTerminalStage);
+  const cumulativePercentage =
+    firstHalfPercentage !== null && terminalPercentage !== null
+      ? Math.round(((firstHalfPercentage + terminalPercentage) / 2) * 10) / 10
+      : terminalPercentage ?? firstHalfPercentage;
 
   // Previous GPA (average of available stage GPAs from prior terms in this session)
   let previousGpa: number | null = null;
@@ -803,6 +836,9 @@ export function computeCumulativeCgpaForStudent(params: {
       firstHalfGpa,
       terminalGpa,
       currentPeriodGpa: 0,
+      firstHalfPercentage,
+      terminalPercentage,
+      cumulativePercentage,
       formulaBreakdown: 'No GPA recorded yet',
       totalUnits: 0,
       totalQualityPoints: 0,
@@ -820,7 +856,7 @@ export function computeCumulativeCgpaForStudent(params: {
       ? Number((gpaComponents.reduce((acc, c) => acc + c.value, 0) / gpaComponents.length).toFixed(2))
       : rawCgpaSummary.cgpa;
 
-  let standing = 'Carry Over / Needs Improvement';
+  let standing = 'Poor Performance / Needs Improvement';
   let gradeBadge = 'F9';
   if (finalCgpa >= 4.5) {
     standing = 'Distinction / First Class';
@@ -856,6 +892,9 @@ export function computeCumulativeCgpaForStudent(params: {
     firstHalfGpa,
     terminalGpa,
     currentPeriodGpa,
+    firstHalfPercentage,
+    terminalPercentage,
+    cumulativePercentage,
     formulaBreakdown,
     totalUnits: rawCgpaSummary.totalUnits,
     totalQualityPoints: rawCgpaSummary.totalQualityPoints,

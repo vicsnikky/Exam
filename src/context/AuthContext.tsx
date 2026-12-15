@@ -25,7 +25,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshUser = useCallback(async (explicitToken?: string | null): Promise<User | null> => {
-    const activeToken = explicitToken || token || sessionStorage.getItem('sqams_token');
+    const activeToken =
+      explicitToken ||
+      token ||
+      sessionStorage.getItem('sqams_token') ||
+      localStorage.getItem('sqams_token');
     if (!activeToken) return null;
 
     try {
@@ -37,6 +41,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (data && data.user) {
           setUser(data.user);
           sessionStorage.setItem('sqams_user', JSON.stringify(data.user));
+          localStorage.setItem('sqams_user', JSON.stringify(data.user));
           return data.user;
         }
       }
@@ -47,9 +52,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [token]);
 
   useEffect(() => {
-    const savedToken = sessionStorage.getItem('sqams_token');
-    const savedUser = sessionStorage.getItem('sqams_user');
+    const savedToken = sessionStorage.getItem('sqams_token') || localStorage.getItem('sqams_token');
+    const savedUser = sessionStorage.getItem('sqams_user') || localStorage.getItem('sqams_user');
     if (savedToken) {
+      sessionStorage.setItem('sqams_token', savedToken);
+      if (savedUser) sessionStorage.setItem('sqams_user', savedUser);
       setToken(savedToken);
       if (savedUser) {
         try {
@@ -90,6 +97,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(newUser);
     sessionStorage.setItem('sqams_token', newToken);
     sessionStorage.setItem('sqams_user', JSON.stringify(newUser));
+    localStorage.setItem('sqams_token', newToken);
+    localStorage.setItem('sqams_user', JSON.stringify(newUser));
     // Immediately sync with server /api/auth/me to fetch canonical role flags
     refreshUser(newToken);
   };
@@ -99,6 +108,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     sessionStorage.removeItem('sqams_token');
     sessionStorage.removeItem('sqams_user');
+    localStorage.removeItem('sqams_token');
+    localStorage.removeItem('sqams_user');
   };
 
   return (

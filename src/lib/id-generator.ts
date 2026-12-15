@@ -49,8 +49,8 @@ export function calculateGrade(score: number, maxScore = 100): { grade: string; 
   if (percentage >= 55) return { grade: 'C5', percentage, remark: '6' };
   if (percentage >= 50) return { grade: 'C6', percentage, remark: '6' };
   if (percentage >= 45) return { grade: 'D7', percentage, remark: '4' };
-  if (percentage >= 40) return { grade: 'E8', percentage, remark: '2' };
-  return { grade: 'F9', percentage, remark: 'CARRY OVER' };
+  if (percentage > 40) return { grade: 'E8', percentage, remark: '2' };
+  return { grade: 'F9', percentage, remark: 'POOR PERFORMANCE' };
 }
 
 export function calculateWaecGrade(score: number, maxScore = 100): { grade: string; percentage: number; remark: string; points: number } {
@@ -62,6 +62,6 @@ export function calculateWaecGrade(score: number, maxScore = 100): { grade: stri
   if (percentage >= 55) return { grade: 'C5', percentage, remark: '6', points: 3 };
   if (percentage >= 50) return { grade: 'C6', percentage, remark: '6', points: 3 };
   if (percentage >= 45) return { grade: 'D7', percentage, remark: '4', points: 2 };
-  if (percentage >= 40) return { grade: 'E8', percentage, remark: '2', points: 1 };
-  return { grade: 'F9', percentage, remark: 'CARRY OVER', points: 0 };
+  if (percentage > 40) return { grade: 'E8', percentage, remark: '2', points: 1 };
+  return { grade: 'F9', percentage, remark: 'POOR PERFORMANCE', points: 0 };
 }

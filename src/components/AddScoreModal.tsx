@@ -24,7 +24,7 @@ import {
 import { Subject, Student } from '../types/index.ts';
 import { fetchAllSubjectsUnified } from '../lib/subjectStore.ts';
 import { fetchAllStudentsUnified, fetchStudentAssessmentsFromSupabase } from '../lib/schoolStore.ts';
-import { isSecondaryClass, calculateSubjectGrade } from '../constants/classes.ts';
+import { isSecondaryClass, calculateSubjectGrade, formatStudentFullName } from '../constants/classes.ts';
 import { supabase } from '../supabaseConfig.ts';
 
 interface AddScoreModalProps {
@@ -1486,7 +1486,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
               <div>
                 <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                   <Clock className="w-4 h-4 text-emerald-400" />
-                  Existing Scores Recorded for {matchedStudent.firstName} {matchedStudent.surname}
+                  Existing Scores Recorded for {formatStudentFullName(matchedStudent)}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   All previously entered CA and examination scores for {session} • {term}. Teachers can edit or delete any existing score below.
@@ -1535,7 +1535,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
               <div className="p-8 text-center text-slate-400 text-xs space-y-2">
                 <FileSpreadsheet className="w-8 h-8 mx-auto text-slate-600" />
                 <p>
-                  No scores recorded yet for {matchedStudent.firstName} {matchedStudent.surname} in {term}.
+                  No scores recorded yet for {formatStudentFullName(matchedStudent)} in {term}.
                 </p>
                 {existingScores.length > 0 && (
                   <div>

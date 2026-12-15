@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { FIS_LOGOS } from '../constants/branding.ts';
+import { formatStudentFullName } from '../constants/classes.ts';
 import {
   ShieldAlert,
   UserPlus,
@@ -754,7 +755,7 @@ export const SuperAdminDashboard: React.FC = () => {
         onSaved={(updated) => {
           setNotification({
             type: 'success',
-            message: `Student ${updated.firstName} ${updated.surname} (${updated.studentId}) updated successfully.`,
+            message: `Student ${formatStudentFullName(updated)} (${updated.studentId}) updated successfully.`,
           });
           fetchAdminData();
         }}
@@ -1769,7 +1770,7 @@ export const SuperAdminDashboard: React.FC = () => {
                           studentsList.map((s, sIdx) => (
                             <tr key={`db_st_${s.id}_${s.studentId}_${sIdx}`} className="hover:bg-slate-800/40">
                               <td className="py-2 px-2.5 text-amber-300 font-bold">{s.studentId}</td>
-                              <td className="py-2 px-2.5 text-white">{s.firstName} {s.surname}</td>
+                              <td className="py-2 px-2.5 text-white">{formatStudentFullName(s)}</td>
                               <td className="py-2 px-2.5 text-slate-300">{s.currentClass}</td>
                               <td className="py-2 px-2.5 text-slate-400">{s.gender}</td>
                               <td className="py-2 px-2.5 text-slate-400">{s.parentPhone || '—'}</td>

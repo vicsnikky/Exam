@@ -16,9 +16,11 @@ import {
   School,
   GraduationCap,
   KeyRound,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ExternalLink,
 } from 'lucide-react';
 import { Student } from '../types/index.ts';
+import { formatStudentFullName } from '../constants/classes.ts';
 import {
   getLocalStudents,
   fetchAllStudentsUnified,
@@ -450,11 +452,11 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 text-indigo-300 flex items-center justify-center text-xs font-bold shrink-0">
-                      {st.firstName[0]}{st.surname[0]}
+                      {st.surname?.[0] || 'S'}{st.firstName?.[0] || 'C'}
                     </div>
                     <div>
                       <h4 className="text-xs font-bold text-white">
-                        {st.firstName} {st.surname}
+                        {formatStudentFullName(st)}
                       </h4>
                       <div className="flex items-center gap-2 text-[11px] text-slate-400">
                         <span className="font-mono text-emerald-400">{st.studentId}</span>
@@ -463,10 +465,25 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                     </div>
                   </div>
 
-                  <span className="text-[11px] text-indigo-400 hover:underline flex items-center gap-1">
-                    Profile
-                    <ArrowRight className="w-3 h-3" />
-                  </span>
+                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectStudent(st)}
+                      className="text-[11px] text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      Profile
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                    <a
+                      href={`/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open profile in new tab"
+                      className="p-1 text-emerald-400 hover:text-white rounded hover:bg-slate-700/60"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
                 </div>
               ))}
             </div>

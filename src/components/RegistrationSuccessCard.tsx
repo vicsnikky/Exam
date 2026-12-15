@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, Copy, Check, ShieldCheck, UserCheck, ArrowRight, X } from 'lucide-react';
+import { CheckCircle2, Copy, Check, ShieldCheck, UserCheck, ArrowRight, X, ExternalLink } from 'lucide-react';
 
 interface RegistrationSuccessCardProps {
   type: 'student' | 'teacher';
@@ -113,6 +113,16 @@ export const RegistrationSuccessCard: React.FC<RegistrationSuccessCardProps> = (
               {copied ? <Check className="w-4 h-4 text-white" /> : <Copy className="w-4 h-4" />}
               {copied ? 'Credentials Copied to Clipboard!' : 'Copy Full Credentials'}
             </button>
+
+            <a
+              href={type === 'student' ? `/?tab=student-profile&student=${encodeURIComponent(uniqueId)}` : '/'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-amber-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-amber-500/30 transition cursor-pointer"
+            >
+              <span>{type === 'student' ? 'Open Profile in New Tab' : 'Open Portal in New Tab'}</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
 
             {onViewList && (
               <button

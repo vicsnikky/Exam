@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { FIS_LOGOS } from '../constants/branding.ts';
-import { isSameClass } from '../constants/classes.ts';
+import { isSameClass, formatStudentFullName } from '../constants/classes.ts';
 import {
   FileCheck2,
   Clock,
@@ -416,7 +416,7 @@ export const StudentQuizTaker: React.FC<StudentQuizTakerProps> = ({
                 Welcome back, <strong className="text-amber-300">{user?.firstName || 'Scholar'}</strong>! Available Assessments & Quizzes
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Candidate: <strong className="text-white">{user?.firstName} {user?.surname || user?.lastName}</strong> • Admission ID: <span className="font-mono text-emerald-400 font-bold">{user?.studentId || 'FIS-2026-000001'}</span>
+                Candidate: <strong className="text-white">{formatStudentFullName(user)}</strong> • Admission ID: <span className="font-mono text-emerald-400 font-bold">{user?.studentId || 'FIS-2026-000001'}</span>
               </p>
             </div>
           </div>

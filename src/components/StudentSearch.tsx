@@ -4,7 +4,7 @@ import { Student } from '../types/index.ts';
 import { getLocalStudents, deleteStudent, fetchAllStudentsUnified } from '../lib/schoolStore.ts';
 import { DeleteConfirmModal } from './DeleteConfirmModal.tsx';
 import { EditStudentModal } from './EditStudentModal.tsx';
-import { SCHOOL_CLASSES, isSameClass } from '../constants/classes.ts';
+import { SCHOOL_CLASSES, isSameClass, formatStudentFullName } from '../constants/classes.ts';
 import { AddScoreModal } from './AddScoreModal.tsx';
 import {
   Search,
@@ -20,6 +20,7 @@ import {
   CheckCircle,
   X,
   PlusCircle,
+  ExternalLink,
 } from 'lucide-react';
 
 interface StudentSearchProps {
@@ -167,7 +168,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
     await deleteStudent(token, st.id);
     setToastMsg({
       type: 'success',
-      text: `Student ${st.firstName} ${st.surname} (${st.studentId}) was permanently deleted.`,
+      text: `Student ${formatStudentFullName(st)} (${st.studentId}) was permanently deleted.`,
     });
     setTimeout(() => setToastMsg(null), 4000);
     loadMasterRoster();
@@ -304,12 +305,12 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
               >
                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center text-indigo-400 font-bold shrink-0 text-sm group-hover:border-indigo-500 transition">
-                    {st.firstName?.[0] || 'S'}{st.surname?.[0] || 'C'}
+                    {st.surname?.[0] || 'S'}{st.firstName?.[0] || 'C'}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h4 className="font-semibold text-white text-sm group-hover:text-indigo-400 transition truncate">
-                        {st.firstName} {st.middleName ? st.middleName + ' ' : ''}{st.surname}
+                        {formatStudentFullName(st)}
                       </h4>
                       <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-700 text-slate-300 border border-slate-600">
                         {st.currentClass}
@@ -343,7 +344,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
                       type="button"
                       onClick={() => setScoreModalStudent(st)}
                       className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 hover:border-emerald-500 transition text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm"
-                      title={`Add assessment score for ${st.firstName} ${st.surname}`}
+                      title={`Add assessment score for ${formatStudentFullName(st)}`}
                     >
                       <PlusCircle className="w-3.5 h-3.5 text-amber-300" />
                       <span>Add Score</span>
@@ -358,6 +359,16 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
                     View Profile
                     <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition" />
                   </button>
+
+                  <a
+                    href={`/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-1.5 rounded-lg text-emerald-400 hover:text-white hover:bg-emerald-600/30 border border-emerald-500/20 hover:border-emerald-500 transition cursor-pointer"
+                    title="Open profile & report card in new tab"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
 
                   {!isStudent && !isBursar && (
                     <button
@@ -391,7 +402,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
           isOpen={deleteModal.isOpen}
           type="student"
           title="Delete Student Record"
-          name={`${deleteModal.student.firstName} ${deleteModal.student.surname}`}
+          name={formatStudentFullName(deleteModal.student)}
           identifier={deleteModal.student.studentId}
           onConfirm={handleConfirmDelete}
           onClose={() => setDeleteModal({ isOpen: false, student: null })}
@@ -407,7 +418,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
           onSaved={(updated) => {
             setToastMsg({
               type: 'success',
-              text: `Student ${updated.firstName} ${updated.surname} (${updated.studentId}) updated successfully.`,
+              text: `Student ${formatStudentFullName(updated)} (${updated.studentId}) updated successfully.`,
             });
             loadMasterRoster();
           }}
@@ -424,7 +435,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
               onScoreSaved={() => {
                 setToastMsg({
                   type: 'success',
-                  text: `Score record successfully saved for ${scoreModalStudent.firstName} ${scoreModalStudent.surname}! Automatically updated on student portal and class broadsheet.`,
+                  text: `Score record successfully saved for ${formatStudentFullName(scoreModalStudent)}! Automatically updated on student portal and class broadsheet.`,
                 });
                 loadMasterRoster();
               }}

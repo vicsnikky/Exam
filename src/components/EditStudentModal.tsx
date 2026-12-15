@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Student } from '../types/index.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { updateStudent } from '../lib/schoolStore.ts';
-import { SCHOOL_CLASS_OPTIONS } from '../constants/classes.ts';
+import { SCHOOL_CLASS_OPTIONS, formatStudentFullName } from '../constants/classes.ts';
 import {
   X,
   User,
@@ -132,7 +132,7 @@ export const EditStudentModal: React.FC<EditStudentModalProps> = ({
                 </span>
               </div>
               <h2 className="text-lg font-bold text-white mt-0.5">
-                Edit Student Details: {student.firstName} {student.surname}
+                Edit Student Details: {formatStudentFullName(student)}
               </h2>
             </div>
           </div>

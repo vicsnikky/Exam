@@ -41,18 +41,16 @@
     break-inside: avoid !important;
     page-break-after: avoid !important;
     break-after: avoid !important;
-    max-height: 286mm !important;
     box-sizing: border-box !important;
-    overflow: hidden !important;
+    overflow: visible !important;
   }
   .batch-report-card-sheet {
     page-break-inside: avoid !important;
     break-inside: avoid !important;
     page-break-after: always !important;
     break-after: page !important;
-    max-height: 286mm !important;
     box-sizing: border-box !important;
-    overflow: hidden !important;
+    overflow: visible !important;
   }
   .batch-report-card-sheet:last-child {
     page-break-after: avoid !important;

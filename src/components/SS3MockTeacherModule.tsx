@@ -27,7 +27,7 @@ import { Student, Subject } from '../types/index.ts';
 import { getLocalStudents, fetchAllStudentsUnified } from '../lib/schoolStore.ts';
 import { fetchAllSubjectsUnified } from '../lib/subjectStore.ts';
 import { supabase } from '../supabaseConfig.ts';
-import { isSameClass } from '../constants/classes.ts';
+import { isSameClass, formatStudentFullName } from '../constants/classes.ts';
 
 export const SS3MockTeacherModule: React.FC = () => {
   const { user, token } = useAuth();
@@ -1386,7 +1386,7 @@ export const SS3MockTeacherModule: React.FC = () => {
                   <option value="">-- Choose SS3 Student --</option>
                   {ss3Students.map((st, idx) => (
                     <option key={`ss3_st_${st.id}_${idx}`} value={st.id}>
-                      {st.firstName} {st.surname} ({st.studentId}) - {st.currentClass}
+                      {formatStudentFullName(st)} ({st.studentId}) - {st.currentClass}
                     </option>
                   ))}
                 </select>
@@ -1794,7 +1794,7 @@ export const SS3MockTeacherModule: React.FC = () => {
                   {broadsheetData.rows.map((row: any, idx: number) => {
                     const student = row?.student || {};
                     const studentName = student.firstName || student.surname
-                      ? `${student.firstName || ''} ${student.surname || ''}`.trim()
+                      ? formatStudentFullName(student)
                       : row.studentName || 'SS3 Candidate';
                     const studentId = student.studentId || row.studentNumber || row.studentId || `FEN-SS3-${idx + 1}`;
                     const rowKey = student.id || studentId || idx;
@@ -1961,7 +1961,7 @@ export const SS3MockTeacherModule: React.FC = () => {
                   Edit Score: {broadsheetActiveSubject.subjectName || 'Subject'}
                 </h3>
                 <span className="text-xs text-slate-400">
-                  {broadsheetActiveRow.student?.firstName || broadsheetActiveRow.studentName} {broadsheetActiveRow.student?.surname || ''} • Week {broadsheetWeek} Broadsheet
+                  {broadsheetActiveRow.student ? formatStudentFullName(broadsheetActiveRow.student) : broadsheetActiveRow.studentName} • Week {broadsheetWeek} Broadsheet
                 </span>
               </div>
               <button
@@ -2070,7 +2070,7 @@ export const SS3MockTeacherModule: React.FC = () => {
               <Eye className="w-5 h-5 text-amber-400" />
               <div>
                 <span className="font-bold text-white text-xs block">
-                  Previewing Student Portal: {selectedStudentObj?.firstName} {selectedStudentObj?.surname}
+                  Previewing Student Portal: {selectedStudentObj ? formatStudentFullName(selectedStudentObj) : ''}
                 </span>
                 <span className="text-[11px] text-slate-400">
                   This is the exact view the student sees when logging into the portal at home with their Student ID and password.
@@ -2086,7 +2086,7 @@ export const SS3MockTeacherModule: React.FC = () => {
               >
                 {ss3Students.map((st, idx) => (
                   <option key={`ss3_st_pr_${st.id}_${idx}`} value={st.id}>
-                    {st.firstName} {st.surname} ({st.studentId})
+                    {formatStudentFullName(st)} ({st.studentId})
                   </option>
                 ))}
               </select>
