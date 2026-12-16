@@ -44,7 +44,10 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('Unhandled process unhandledRejection (handled gracefully):', reason);
 });
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta !== 'undefined' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.resolve(process.cwd(), 'server.ts');
 const __dirname = path.dirname(__filename);
 
 const app = express();
@@ -53,27 +56,35 @@ const port = 3000;
 app.use(express.json({ limit: '10mb' }));
 
 // Resilient DB initialization & table ensuring for both local and serverless (Vercel)
-let dbInitPromise: Promise<void> | null = null;
+let dbSchemaPromise: Promise<void> | null = null;
+let dbSeedStarted = false;
 export async function ensureDbReady(): Promise<void> {
-  if (!dbInitPromise) {
+  if (!dbSchemaPromise) {
     const p = createPool();
-    dbInitPromise = ensureTablesExist(p)
-      .then(() => seedDatabase())
+    dbSchemaPromise = ensureTablesExist(p)
+      .then(() => {
+        if (!dbSeedStarted) {
+          dbSeedStarted = true;
+          seedDatabase().catch((err) => {
+            console.error('Background DB seed error:', err);
+          });
+        }
+      })
       .catch((err) => {
-        console.error('Lazy DB init/seed error:', err);
-        dbInitPromise = null;
+        console.error('Lazy DB schema init error:', err);
+        dbSchemaPromise = null;
       });
   }
-  return dbInitPromise;
+  return dbSchemaPromise;
 }
 
 if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
   ensureDbReady();
 }
 
-app.use((req, _res, next) => {
+app.use(async (req, _res, next) => {
   if (req.path.startsWith('/api')) {
-    ensureDbReady().catch(() => {});
+    await ensureDbReady().catch(() => {});
   }
   next();
 });

@@ -223,26 +223,60 @@ export const AssessmentManagementHub: React.FC = () => {
     switchSubTab(tab, extra);
   };
 
+  const safeParseResponse = async (res: Response) => {
+    const raw = await res.text();
+    let parsed: any = null;
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error(
+          res.ok
+            ? 'Received unexpected non-JSON response from server'
+            : `Server error (${res.status}): ${raw.replace(/<[^>]+>/g, '').trim().slice(0, 140) || res.statusText}`
+        );
+      }
+    }
+    if (!res.ok) {
+      throw new Error(parsed?.error || parsed?.message || `Request failed (${res.status})`);
+    }
+    return parsed || {};
+  };
+
   const loadCoreData = async () => {
     setLoading(true);
     try {
-      const [subs, catRes, assRes] = await Promise.all([
+      const [subsRes, catResPromise, assResPromise] = await Promise.allSettled([
         fetchAllSubjectsUnified(token),
-        fetch('/api/assessment-module/categories', { headers: authHeaders }).then((r) => r.json()),
-        fetch('/api/assessment-module/assessments', { headers: authHeaders }).then((r) => r.json()),
+        fetch('/api/assessment-module/categories', { headers: authHeaders }).then(safeParseResponse),
+        fetch('/api/assessment-module/assessments', { headers: authHeaders }).then(safeParseResponse),
       ]);
-      setSubjects(subs || []);
-      if (Array.isArray(catRes.categories)) {
-        setCategories(catRes.categories);
-        if (!categoryId && catRes.categories.length > 0) {
-          setCategoryId(catRes.categories[0].id);
-        }
-      }
-      if (!subjectId && subs && subs.length > 0) {
+
+      const subs = subsRes.status === 'fulfilled' ? subsRes.value || [] : [];
+      setSubjects(subs);
+      if (!subjectId && subs.length > 0) {
         setSubjectId(subs[0].id);
       }
-      if (Array.isArray(assRes.assessments)) {
-        setAssessments(assRes.assessments);
+
+      const errors: string[] = [];
+      if (catResPromise.status === 'fulfilled') {
+        const cats = catResPromise.value?.categories || [];
+        setCategories(cats);
+        if (!categoryId && cats.length > 0) {
+          setCategoryId(cats[0].id);
+        }
+      } else {
+        errors.push(catResPromise.reason?.message || 'Failed to load categories');
+      }
+
+      if (assResPromise.status === 'fulfilled') {
+        setAssessments(assResPromise.value?.assessments || []);
+      } else {
+        errors.push(assResPromise.reason?.message || 'Failed to load assessments');
+      }
+
+      if (errors.length > 0) {
+        showToast('error', errors[0]);
       }
     } catch (e: any) {
       showToast('error', e.message || 'Failed to load assessment module data');
@@ -264,12 +298,13 @@ export const AssessmentManagementHub: React.FC = () => {
       const res = await fetch(`/api/assessment-module/question-bank?${params.toString()}`, {
         headers: authHeaders,
       });
-      const data = await res.json();
+      const data = await safeParseResponse(res);
       if (Array.isArray(data.questions)) {
         setBankQuestions(data.questions);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error('Question bank load failed:', e);
+      showToast('error', e?.message || 'Failed to load Question Bank');
     }
   };
 
@@ -285,11 +320,12 @@ export const AssessmentManagementHub: React.FC = () => {
       const res = await fetch(`/api/assessment-module/results?${params.toString()}`, {
         headers: authHeaders,
       });
-      const data = await res.json();
+      const data = await safeParseResponse(res);
       setAttemptsList(data.attempts || []);
       setNotStartedList(data.notStartedStudents || []);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Results load failed:', e);
+      showToast('error', e?.message || 'Failed to load assessment results');
     }
   };
 
@@ -304,10 +340,11 @@ export const AssessmentManagementHub: React.FC = () => {
       const res = await fetch(`/api/assessment-module/analytics/admin?${params.toString()}`, {
         headers: authHeaders,
       });
-      const data = await res.json();
+      const data = await safeParseResponse(res);
       setAnalyticsData(data);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Analytics load failed:', e);
+      showToast('error', e?.message || 'Failed to load analytics');
     }
   };
 

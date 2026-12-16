@@ -129,6 +129,26 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
     }
   };
 
+  const safeParseResponse = async (res: Response) => {
+    const raw = await res.text();
+    let parsed: any = null;
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error(
+          res.ok
+            ? 'Received unexpected non-JSON response from server'
+            : `Server error (${res.status}): ${raw.replace(/<[^>]+>/g, '').trim().slice(0, 140) || res.statusText}`
+        );
+      }
+    }
+    if (!res.ok) {
+      throw new Error(parsed?.error || parsed?.message || `Request failed (${res.status})`);
+    }
+    return parsed || {};
+  };
+
   const loadCatalogue = async () => {
     setLoading(true);
     try {
@@ -141,13 +161,14 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
         fetchAllSubjectsUnified(token),
         fetch(`/api/assessment-module/student/catalogue?${params.toString()}`, {
           headers: authHeaders,
-        }).then((r) => r.json()),
+        }).then(safeParseResponse),
       ]);
       setSubjects(subs || []);
       setCategories(catRes.categories || []);
       setAssessments(catRes.assessments || []);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to load student assessments:', e);
+      setExamError(e?.message || 'Unable to load available assessments');
     } finally {
       setLoading(false);
     }
@@ -162,15 +183,16 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
       if (filterTerm !== 'all') params.set('term', filterTerm);
 
       const [resData, anaData] = await Promise.all([
-        fetch(`/api/assessment-module/results?${params.toString()}`, { headers: authHeaders }).then((r) => r.json()),
-        fetch(`/api/assessment-module/analytics/student?${params.toString()}`, { headers: authHeaders }).then((r) =>
-          r.json()
+        fetch(`/api/assessment-module/results?${params.toString()}`, { headers: authHeaders }).then(safeParseResponse),
+        fetch(`/api/assessment-module/analytics/student?${params.toString()}`, { headers: authHeaders }).then(
+          safeParseResponse
         ),
       ]);
       setMyAttempts(resData.attempts || []);
       setAnalytics(anaData);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to load student results:', e);
+      setExamError(e?.message || 'Unable to load assessment results');
     } finally {
       setLoading(false);
     }
