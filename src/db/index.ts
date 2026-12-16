@@ -34,8 +34,11 @@ export const createPool = (): Pool => {
       global._postgresPool = new Pool({
         connectionString,
         ssl: connectionString.includes('localhost') ? false : { rejectUnauthorized: false },
-        max: 10,
-        connectionTimeoutMillis: 15000,
+        max: 5,
+        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: 10000,
+        query_timeout: 12000,
+        statement_timeout: 12000,
       });
     } else if (process.env.SQL_HOST) {
       global._postgresPool = new Pool({
@@ -45,15 +48,21 @@ export const createPool = (): Pool => {
         database: process.env.SQL_DB_NAME,
         port: process.env.SQL_PORT ? Number(process.env.SQL_PORT) : 5432,
         ssl: false,
-        max: 10,
-        connectionTimeoutMillis: 15000,
+        max: 5,
+        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: 10000,
+        query_timeout: 12000,
+        statement_timeout: 12000,
       });
     } else {
       global._postgresPool = new Pool({
         connectionString: SUPABASE_DATABASE_URL,
         ssl: { rejectUnauthorized: false },
-        max: 10,
-        connectionTimeoutMillis: 15000,
+        max: 5,
+        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: 10000,
+        query_timeout: 12000,
+        statement_timeout: 12000,
       });
     }
 

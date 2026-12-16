@@ -85,8 +85,11 @@ if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
 }
 
 app.use(async (req, _res, next) => {
-  if (req.path.startsWith('/api')) {
-    await ensureDbReady().catch(() => {});
+  if (req.path.startsWith('/api') && req.path !== '/api/health') {
+    await Promise.race([
+      ensureDbReady().catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+    ]);
   }
   next();
 });
@@ -6629,6 +6632,10 @@ app.post('/api/admin/reset-user-password', authenticate, async (req: AuthRequest
     console.error('Super Admin password reset error:', err);
     return res.status(500).json({ error: err.message || 'Failed to reset password' });
   }
+});
+
+app.get('/api/health', (_req, res) => {
+  return res.json({ ok: true, timestamp: new Date().toISOString() });
 });
 
 // Mount Assessment, Online Examination & Question Bank Module API

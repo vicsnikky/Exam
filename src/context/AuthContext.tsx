@@ -20,21 +20,49 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [user, setUser] = useState<User | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('sqams_user') || localStorage.getItem('sqams_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('sqams_token') || localStorage.getItem('sqams_token');
+    } catch {
+      return null;
+    }
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    try {
+      const savedToken = sessionStorage.getItem('sqams_token') || localStorage.getItem('sqams_token');
+      const savedUser = sessionStorage.getItem('sqams_user') || localStorage.getItem('sqams_user');
+      // Only block briefly if token exists without cached user profile
+      return Boolean(savedToken && !savedUser);
+    } catch {
+      return false;
+    }
+  });
+
+  const tokenRef = React.useRef<string | null>(token);
+  tokenRef.current = token;
 
   const refreshUser = useCallback(async (explicitToken?: string | null): Promise<User | null> => {
     const activeToken =
       explicitToken ||
-      token ||
+      tokenRef.current ||
       sessionStorage.getItem('sqams_token') ||
       localStorage.getItem('sqams_token');
     if (!activeToken) return null;
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
     try {
       const res = await fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${activeToken}` },
+        signal: controller.signal,
       });
       if (res.ok) {
         const data = await res.json();
@@ -47,26 +75,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       console.warn('Auth user refresh deferred:', err);
+    } finally {
+      clearTimeout(timeoutId);
     }
     return null;
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     const savedToken = sessionStorage.getItem('sqams_token') || localStorage.getItem('sqams_token');
     const savedUser = sessionStorage.getItem('sqams_user') || localStorage.getItem('sqams_user');
     if (savedToken) {
       sessionStorage.setItem('sqams_token', savedToken);
-      if (savedUser) sessionStorage.setItem('sqams_user', savedUser);
-      setToken(savedToken);
       if (savedUser) {
-        try {
-          setUser(JSON.parse(savedUser));
-        } catch (e) {
-          console.error('Session restore error:', e);
-        }
+        sessionStorage.setItem('sqams_user', savedUser);
+        setIsLoading(false);
+        // Sync live user profile silently in background without blocking UI
+        refreshUser(savedToken);
+      } else {
+        refreshUser(savedToken).finally(() => setIsLoading(false));
       }
-      // Proactively refresh live user profile from server so assigned classes & roles sync immediately
-      refreshUser(savedToken).finally(() => setIsLoading(false));
     } else {
       setIsLoading(false);
     }
@@ -93,8 +120,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshUser]);
 
   const login = (newToken: string, newUser: User) => {
+    tokenRef.current = newToken;
     setToken(newToken);
     setUser(newUser);
+    setIsLoading(false);
     sessionStorage.setItem('sqams_token', newToken);
     sessionStorage.setItem('sqams_user', JSON.stringify(newUser));
     localStorage.setItem('sqams_token', newToken);
@@ -104,8 +133,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    tokenRef.current = null;
     setToken(null);
     setUser(null);
+    setIsLoading(false);
     sessionStorage.removeItem('sqams_token');
     sessionStorage.removeItem('sqams_user');
     localStorage.removeItem('sqams_token');
