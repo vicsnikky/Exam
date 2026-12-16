@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken } from '../lib/firebase-admin.ts';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { db } from '../db/index.ts';
 import { users, teachers, students } from '../db/schema.ts';
@@ -347,7 +347,7 @@ export const authenticate = async (
   }
 
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await verifyFirebaseIdToken(token);
     req.user = decodedToken;
 
     // Link or fetch user record from database
