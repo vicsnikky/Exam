@@ -123,6 +123,8 @@ export const AssessmentManagementHub: React.FC = () => {
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
   const [editingCat, setEditingCat] = useState<AssessmentCategory | null>(null);
+  const [savingCat, setSavingCat] = useState(false);
+  const [catModalError, setCatModalError] = useState<string | null>(null);
 
   // List filters
   const [filterCat, setFilterCat] = useState('all');
@@ -661,7 +663,9 @@ export const AssessmentManagementHub: React.FC = () => {
   // Category CRUD handlers
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCatName.trim()) return;
+    if (!newCatName.trim() || savingCat) return;
+    setSavingCat(true);
+    setCatModalError(null);
     try {
       const url = editingCat
         ? `/api/assessment-module/categories/${editingCat.id}`
@@ -673,28 +677,43 @@ export const AssessmentManagementHub: React.FC = () => {
         body: JSON.stringify({ name: newCatName.trim(), description: newCatDesc.trim() }),
       });
       const data = await safeParseResponse(res);
+      if (data.category) {
+        if (editingCat) {
+          setCategories((prev) =>
+            prev.map((c) => (c.id === editingCat.id ? { ...c, ...data.category } : c))
+          );
+        } else {
+          setCategories((prev) => [...prev.filter((c) => c.id !== data.category.id), data.category]);
+          setCategoryId(data.category.id);
+        }
+      }
       showToast('success', editingCat ? 'Category updated.' : 'Category created.');
       setNewCatName('');
       setNewCatDesc('');
       setEditingCat(null);
-      await loadCoreData();
-      if (!editingCat && data.category?.id) setCategoryId(data.category.id);
     } catch (e: any) {
-      showToast('error', e.message);
+      const msg = e.message || 'Failed to save category';
+      setCatModalError(msg);
+      showToast('error', msg);
+    } finally {
+      setSavingCat(false);
     }
   };
 
   const handleDeleteCategory = async (cat: AssessmentCategory) => {
+    setCatModalError(null);
     try {
       const res = await fetch(`/api/assessment-module/categories/${cat.id}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
       await safeParseResponse(res);
+      setCategories((prev) => prev.filter((c) => c.id !== cat.id));
       showToast('success', `Deleted category "${cat.name}".`);
-      loadCoreData();
     } catch (e: any) {
-      showToast('error', e.message);
+      const msg = e.message || 'Failed to delete category';
+      setCatModalError(msg);
+      showToast('error', msg);
     }
   };
 
@@ -862,7 +881,7 @@ export const AssessmentManagementHub: React.FC = () => {
     <div className="space-y-6">
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border text-xs font-medium shadow-xl flex items-center gap-2 ${
+          className={`fixed bottom-5 right-5 z-[100] px-4 py-3 rounded-xl border text-xs font-medium shadow-xl flex items-center gap-2 ${
             toast.type === 'success'
               ? 'bg-slate-900 border-emerald-500/50 text-emerald-300'
               : 'bg-slate-900 border-rose-500/50 text-rose-300'
@@ -2351,25 +2370,44 @@ export const AssessmentManagementHub: React.FC = () => {
           <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-lg w-full p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-bold text-white">Assessment Categories</h3>
-              <button onClick={() => { setShowCatModal(false); setEditingCat(null); }} className="text-slate-400 hover:text-white cursor-pointer">
+              <button
+                onClick={() => {
+                  setShowCatModal(false);
+                  setEditingCat(null);
+                  setCatModalError(null);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {catModalError && (
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/40 text-xs text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{catModalError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSaveCategory} className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 required
                 value={newCatName}
-                onChange={(e) => setNewCatName(e.target.value)}
+                onChange={(e) => {
+                  setNewCatName(e.target.value);
+                  if (catModalError) setCatModalError(null);
+                }}
                 placeholder="Category name (e.g. Midterm Revision)"
                 className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
               />
               <button
                 type="submit"
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
+                disabled={savingCat || !newCatName.trim()}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white cursor-pointer flex items-center justify-center gap-1.5"
               >
-                {editingCat ? 'Update' : 'Add'}
+                {savingCat && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {editingCat ? 'Update' : savingCat ? 'Adding...' : 'Add'}
               </button>
             </form>
 

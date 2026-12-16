@@ -11,7 +11,12 @@ export async function ensureTablesExist(pool: Pool) {
         to_regclass('public.assessment_question_snapshots') IS NOT NULL AS has_snaps,
         to_regclass('public.online_assessment_attempts') IS NOT NULL AS has_atts,
         to_regclass('public.online_assessment_responses') IS NOT NULL AS has_resps,
-        to_regclass('public.student_comments') IS NOT NULL AS has_comments
+        to_regclass('public.student_comments') IS NOT NULL AS has_comments,
+        CASE
+          WHEN to_regclass('public.assessment_categories') IS NOT NULL
+          THEN (SELECT count(*)::int FROM assessment_categories)
+          ELSE 0
+        END AS cat_count
     `);
     const row = fastCheck.rows[0];
     if (
@@ -22,12 +27,10 @@ export async function ensureTablesExist(pool: Pool) {
       row?.has_snaps &&
       row?.has_atts &&
       row?.has_resps &&
-      row?.has_comments
+      row?.has_comments &&
+      (row?.cat_count || 0) >= 7
     ) {
-      const catCount = await pool.query('SELECT count(*)::int AS cnt FROM assessment_categories');
-      if ((catCount.rows[0]?.cnt || 0) >= 7) {
-        return;
-      }
+      return;
     }
   } catch (_) {}
 

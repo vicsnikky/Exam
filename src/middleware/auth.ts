@@ -26,6 +26,39 @@ export interface AuthRequest extends Request {
   appUser?: AppUser;
 }
 
+const AUTH_CACHE_TTL_MS = 25000;
+const authTokenCache = new Map<string, { appUser: AppUser; expiresAt: number }>();
+
+export function clearAuthCache(tokenOrSub?: string) {
+  if (!tokenOrSub) {
+    authTokenCache.clear();
+    return;
+  }
+  for (const key of authTokenCache.keys()) {
+    if (key.includes(tokenOrSub)) {
+      authTokenCache.delete(key);
+    }
+  }
+}
+
+function getCachedAuth(token: string): AppUser | null {
+  const entry = authTokenCache.get(token);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    authTokenCache.delete(token);
+    return null;
+  }
+  return entry.appUser;
+}
+
+function setCachedAuth(token: string, appUser: AppUser) {
+  if (authTokenCache.size > 500) {
+    const firstKey = authTokenCache.keys().next().value;
+    if (firstKey) authTokenCache.delete(firstKey);
+  }
+  authTokenCache.set(token, { appUser, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+}
+
 export const authenticate = async (
   req: AuthRequest,
   res: Response,
@@ -62,6 +95,15 @@ export const authenticate = async (
       teacherProfile: { id: 1, teacherId: 'TCH-2026-0001', schoolName: 'Federal International School' },
     };
     return next();
+  }
+
+  // Check short-lived auth cache (bypassed on explicit fresh syncs)
+  if (!req.query?.fresh) {
+    const cachedUser = getCachedAuth(token);
+    if (cachedUser) {
+      req.appUser = cachedUser;
+      return next();
+    }
   }
 
   // Support local session bypass tokens for demo / direct student, teacher or executive login
@@ -139,23 +181,24 @@ export const authenticate = async (
 
         if (isVictor) {
           const found = await db
-            .select()
+            .select({ user: users, teacher: teachers })
             .from(users)
+            .leftJoin(teachers, eq(teachers.userId, users.id))
             .where(eq(users.email, 'victoralo1862@gmail.com'))
             .limit(1);
 
           if (found.length > 0) {
-            const teacherRec = await db.select().from(teachers).where(eq(teachers.userId, found[0].id)).limit(1);
             req.appUser = {
-              id: found[0].id,
-              uid: found[0].uid,
-              email: found[0].email,
-              firstName: found[0].firstName,
-              lastName: found[0].lastName,
+              id: found[0].user.id,
+              uid: found[0].user.uid,
+              email: found[0].user.email,
+              firstName: found[0].user.firstName,
+              lastName: found[0].user.lastName,
               role: 'super_admin',
-              schoolId: found[0].schoolId || 1,
-              teacherProfile: teacherRec[0] || null,
+              schoolId: found[0].user.schoolId || 1,
+              teacherProfile: found[0].teacher || null,
             };
+            setCachedAuth(token, req.appUser);
             return next();
           }
 
@@ -170,24 +213,30 @@ export const authenticate = async (
             schoolId: 1,
             teacherProfile: { id: 1, teacherId: 'ADMIN-GLOBAL', schoolName: 'Fenster International School' },
           };
+          setCachedAuth(token, req.appUser);
           return next();
         }
 
-        // For other admins, look up user
+        // For other admins, look up user + teacher in a single join query
         if (email) {
-          const found = await db.select().from(users).where(eq(users.email, email)).limit(1);
+          const found = await db
+            .select({ user: users, teacher: teachers })
+            .from(users)
+            .leftJoin(teachers, eq(teachers.userId, users.id))
+            .where(eq(users.email, email))
+            .limit(1);
           if (found.length > 0) {
-            const teacherRec = await db.select().from(teachers).where(eq(teachers.userId, found[0].id)).limit(1);
             req.appUser = {
-              id: found[0].id,
-              uid: found[0].uid,
-              email: found[0].email,
-              firstName: found[0].firstName,
-              lastName: found[0].lastName,
-              role: found[0].role || 'admin',
-              schoolId: found[0].schoolId || 1,
-              teacherProfile: teacherRec[0] || null,
+              id: found[0].user.id,
+              uid: found[0].user.uid,
+              email: found[0].user.email,
+              firstName: found[0].user.firstName,
+              lastName: found[0].user.lastName,
+              role: found[0].user.role || 'admin',
+              schoolId: found[0].user.schoolId || 1,
+              teacherProfile: found[0].teacher || null,
             };
+            setCachedAuth(token, req.appUser);
             return next();
           }
         }
@@ -233,9 +282,18 @@ export const authenticate = async (
         const identifier = parts[1] || '';
         
         let foundUser: any = null;
+        let foundTeacher: any = null;
         if (identifier) {
-          const found = await db.select().from(users).where(eq(users.email, identifier.toLowerCase().trim())).limit(1);
-          if (found.length > 0) foundUser = found[0];
+          const found = await db
+            .select({ user: users, teacher: teachers })
+            .from(users)
+            .leftJoin(teachers, eq(teachers.userId, users.id))
+            .where(eq(users.email, identifier.toLowerCase().trim()))
+            .limit(1);
+          if (found.length > 0) {
+            foundUser = found[0].user;
+            foundTeacher = found[0].teacher;
+          }
         }
 
         if (!foundUser && token.startsWith('fis_teacher_')) {
@@ -243,16 +301,20 @@ export const authenticate = async (
           const tchParts = token.split('_');
           const tchId = tchParts[2];
           if (tchId) {
-            const tchRec = await db.select().from(teachers).where(eq(teachers.teacherId, tchId)).limit(1);
-            if (tchRec.length > 0 && tchRec[0].userId) {
-              const u = await db.select().from(users).where(eq(users.id, tchRec[0].userId)).limit(1);
-              if (u.length > 0) foundUser = u[0];
+            const joined = await db
+              .select({ teacher: teachers, user: users })
+              .from(teachers)
+              .leftJoin(users, eq(teachers.userId, users.id))
+              .where(eq(teachers.teacherId, tchId))
+              .limit(1);
+            if (joined.length > 0 && joined[0].user) {
+              foundUser = joined[0].user;
+              foundTeacher = joined[0].teacher;
             }
           }
         }
 
         if (foundUser) {
-          const teacherRec = await db.select().from(teachers).where(eq(teachers.userId, foundUser.id)).limit(1);
           req.appUser = {
             id: foundUser.id,
             uid: foundUser.uid,
@@ -261,8 +323,9 @@ export const authenticate = async (
             lastName: foundUser.lastName,
             role: foundUser.role || 'teacher',
             schoolId: foundUser.schoolId || 1,
-            teacherProfile: teacherRec[0] || null,
+            teacherProfile: foundTeacher || null,
           };
+          setCachedAuth(token, req.appUser);
           return next();
         }
 
@@ -309,6 +372,7 @@ export const authenticate = async (
               schoolId: studentRec[0].schoolId || 1,
               studentProfile: studentRec[0],
             };
+            setCachedAuth(token, req.appUser);
             return next();
           }
         }
@@ -350,11 +414,15 @@ export const authenticate = async (
     const decodedToken = await verifyFirebaseIdToken(token);
     req.user = decodedToken;
 
-    // Link or fetch user record from database
-    const existingUsers = await db.select().from(users).where(eq(users.uid, decodedToken.uid)).limit(1);
+    // Link or fetch user record from database in a single join query
+    const existingUsers = await db
+      .select({ user: users, teacher: teachers })
+      .from(users)
+      .leftJoin(teachers, eq(teachers.userId, users.id))
+      .where(eq(users.uid, decodedToken.uid))
+      .limit(1);
     if (existingUsers.length > 0) {
-      const u = existingUsers[0];
-      const teacherRec = await db.select().from(teachers).where(eq(teachers.userId, u.id)).limit(1);
+      const u = existingUsers[0].user;
       req.appUser = {
         id: u.id,
         uid: u.uid,
@@ -363,8 +431,9 @@ export const authenticate = async (
         lastName: u.lastName,
         role: u.role,
         schoolId: u.schoolId,
-        teacherProfile: teacherRec[0] || null,
+        teacherProfile: existingUsers[0].teacher || null,
       };
+      setCachedAuth(token, req.appUser);
     } else {
       // Create user record for newly signed-in Firebase user
       const nameParts = (decodedToken.name || 'Teacher User').split(' ');
@@ -398,6 +467,7 @@ export const authenticate = async (
         schoolId: inserted[0].schoolId,
         teacherProfile: teacherCreated[0],
       };
+      setCachedAuth(token, req.appUser);
     }
 
     next();

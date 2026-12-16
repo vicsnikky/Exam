@@ -4,6 +4,7 @@ import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import crypto from 'crypto';
 import { db, pool } from '../db/index.ts';
+import { ensureTablesExist } from '../db/init.ts';
 import {
   assessmentCategories,
   questionBankItems,
@@ -19,6 +20,20 @@ import {
 import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
 import { authenticate, AuthRequest } from '../middleware/auth.ts';
 import { getGeminiClient } from '../lib/gemini.ts';
+
+function extractDbErrorMessage(err: any, fallback: string): string {
+  const causeMsg = err?.cause?.message || err?.originalError?.message;
+  if (causeMsg) return String(causeMsg);
+  const msg = err?.message;
+  if (msg && !String(msg).startsWith('Failed query:')) return String(msg);
+  return fallback;
+}
+
+function isMissingTableError(err: any): boolean {
+  const code = err?.code || err?.cause?.code;
+  const msg = String(err?.cause?.message || err?.message || '');
+  return code === '42P01' || msg.includes('does not exist');
+}
 
 const router = Router();
 
@@ -308,34 +323,49 @@ function heuristicExtractQuestions(text: string, extractedImages: Array<{ name: 
 }
 
 // ====================================================
-// 1. CATEGORIES MANAGEMENT (WITH DELETE SAFEGUARD)
+// 1. CATEGORIES MANAGEMENT (WITH DELETE SAFEGUARD & AUTO-HEAL)
 // ====================================================
-router.get('/categories', authenticate, async (req: AuthRequest, res) => {
+async function fetchCategoriesSingleQuery() {
+  const res = await pool.query(`
+    SELECT
+      ac.id,
+      ac.name,
+      ac.slug,
+      ac.description,
+      ac.is_default AS "isDefault",
+      ac.school_id AS "schoolId",
+      ac.created_by AS "createdBy",
+      ac.created_at AS "createdAt",
+      COUNT(oa.id)::int AS "assessmentCount"
+    FROM assessment_categories ac
+    LEFT JOIN online_assessments oa ON oa.category_id = ac.id
+    GROUP BY ac.id
+    ORDER BY ac.id ASC
+  `);
+  return res.rows;
+}
+
+router.get('/categories', authenticate, async (_req: AuthRequest, res) => {
   try {
-    const cats = await db
-      .select()
-      .from(assessmentCategories)
-      .orderBy(asc(assessmentCategories.id));
-
-    const countsResult = await db
-      .select({
-        categoryId: onlineAssessments.categoryId,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(onlineAssessments)
-      .groupBy(onlineAssessments.categoryId);
-
-    const countMap = new Map<number, number>();
-    countsResult.forEach((r) => countMap.set(r.categoryId, r.count));
-
-    return res.json({
-      categories: cats.map((c) => ({
-        ...c,
-        assessmentCount: countMap.get(c.id) || 0,
-      })),
-    });
+    let rows: any[] = [];
+    try {
+      rows = await fetchCategoriesSingleQuery();
+      if (rows.length === 0) {
+        await ensureTablesExist(pool);
+        rows = await fetchCategoriesSingleQuery();
+      }
+    } catch (firstErr: any) {
+      if (isMissingTableError(firstErr)) {
+        await ensureTablesExist(pool);
+        rows = await fetchCategoriesSingleQuery();
+      } else {
+        throw firstErr;
+      }
+    }
+    return res.json({ categories: rows });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Failed to load categories' });
+    console.error('GET /categories failed:', error);
+    return res.status(500).json({ error: extractDbErrorMessage(error, 'Failed to load categories') });
   }
 });
 
@@ -351,30 +381,68 @@ router.post('/categories', authenticate, async (req: AuthRequest, res) => {
     const cleanName = String(name).trim();
     const slug = slugify(cleanName);
 
-    const existing = await db
-      .select()
-      .from(assessmentCategories)
-      .where(eq(assessmentCategories.slug, slug))
-      .limit(1);
-    if (existing.length > 0) {
-      return res.status(409).json({ error: `Category "${cleanName}" already exists`, category: existing[0] });
+    const checkExisting = async () =>
+      pool.query(
+        `SELECT id, name, slug, description, is_default AS "isDefault", school_id AS "schoolId", created_by AS "createdBy", created_at AS "createdAt"
+         FROM assessment_categories
+         WHERE slug = $1 OR LOWER(name) = LOWER($2)
+         LIMIT 1`,
+        [slug, cleanName]
+      );
+
+    let existingRes;
+    try {
+      existingRes = await checkExisting();
+    } catch (err: any) {
+      if (isMissingTableError(err)) {
+        await ensureTablesExist(pool);
+        existingRes = await checkExisting();
+      } else {
+        throw err;
+      }
     }
 
-    const [created] = await db
-      .insert(assessmentCategories)
-      .values({
-        name: cleanName,
-        slug,
-        description: description ? String(description).trim() : null,
-        isDefault: false,
-        schoolId: req.appUser?.schoolId || 1,
-        createdBy: `${req.appUser?.firstName || ''} ${req.appUser?.lastName || ''}`.trim() || req.appUser?.email,
-      })
-      .returning();
+    if (existingRes.rows.length > 0) {
+      return res.status(409).json({
+        error: `Category "${existingRes.rows[0].name}" already exists`,
+        category: existingRes.rows[0],
+      });
+    }
+
+    const createdBy = `${req.appUser?.firstName || ''} ${req.appUser?.lastName || ''}`.trim() || req.appUser?.email || 'Administrator';
+    const insertCategory = async () =>
+      db
+        .insert(assessmentCategories)
+        .values({
+          name: cleanName,
+          slug,
+          description: description ? String(description).trim() : null,
+          isDefault: false,
+          schoolId: req.appUser?.schoolId || 1,
+          createdBy,
+        })
+        .returning();
+
+    let created;
+    try {
+      [created] = await insertCategory();
+    } catch (insertErr: any) {
+      const code = insertErr?.code || insertErr?.cause?.code;
+      const detail = String(insertErr?.cause?.constraint || insertErr?.cause?.message || '');
+      if (code === '23505' && detail.includes('pkey')) {
+        await pool.query(
+          `SELECT setval(pg_get_serial_sequence('assessment_categories', 'id'), COALESCE((SELECT MAX(id) FROM assessment_categories), 1))`
+        );
+        [created] = await insertCategory();
+      } else {
+        throw insertErr;
+      }
+    }
 
     return res.status(201).json({ category: { ...created, assessmentCount: 0 } });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Failed to create category' });
+    console.error('POST /categories failed:', error);
+    return res.status(500).json({ error: extractDbErrorMessage(error, 'Failed to create category') });
   }
 });
 
@@ -985,56 +1053,56 @@ router.get('/assessments', authenticate, async (req: AuthRequest, res) => {
 
     const { categoryId, subjectId, targetClass, status, session, term } = req.query;
 
-    const list = await db
-      .select({
-        id: onlineAssessments.id,
-        title: onlineAssessments.title,
-        categoryId: onlineAssessments.categoryId,
-        categoryName: assessmentCategories.name,
-        subjectId: onlineAssessments.subjectId,
-        subjectName: subjects.name,
-        targetClass: onlineAssessments.targetClass,
-        session: onlineAssessments.session,
-        term: onlineAssessments.term,
-        instructions: onlineAssessments.instructions,
-        durationMinutes: onlineAssessments.durationMinutes,
-        totalMarks: onlineAssessments.totalMarks,
-        opensAt: onlineAssessments.opensAt,
-        closesAt: onlineAssessments.closesAt,
-        maxAttempts: onlineAssessments.maxAttempts,
-        randomiseQuestions: onlineAssessments.randomiseQuestions,
-        randomiseOptions: onlineAssessments.randomiseOptions,
-        poolCount: onlineAssessments.poolCount,
-        distributionConfigJson: onlineAssessments.distributionConfigJson,
-        allowStudentReview: onlineAssessments.allowStudentReview,
-        publishMode: onlineAssessments.publishMode,
-        status: onlineAssessments.status,
-        approvedBy: onlineAssessments.approvedBy,
-        approvedAt: onlineAssessments.approvedAt,
-        createdByName: onlineAssessments.createdByName,
-        createdAt: onlineAssessments.createdAt,
-      })
-      .from(onlineAssessments)
-      .innerJoin(assessmentCategories, eq(onlineAssessments.categoryId, assessmentCategories.id))
-      .innerJoin(subjects, eq(onlineAssessments.subjectId, subjects.id))
-      .orderBy(desc(onlineAssessments.createdAt));
-
-    const snapCounts = await db
-      .select({
-        assessmentId: assessmentQuestionSnapshots.assessmentId,
-        count: sql<number>`count(*)::int`,
-        lowConf: sql<number>`sum(case when needs_review then 1 else 0 end)::int`,
-      })
-      .from(assessmentQuestionSnapshots)
-      .groupBy(assessmentQuestionSnapshots.assessmentId);
-
-    const attemptCounts = await db
-      .select({
-        assessmentId: onlineAssessmentAttempts.assessmentId,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(onlineAssessmentAttempts)
-      .groupBy(onlineAssessmentAttempts.assessmentId);
+    const [list, snapCounts, attemptCounts] = await Promise.all([
+      db
+        .select({
+          id: onlineAssessments.id,
+          title: onlineAssessments.title,
+          categoryId: onlineAssessments.categoryId,
+          categoryName: assessmentCategories.name,
+          subjectId: onlineAssessments.subjectId,
+          subjectName: subjects.name,
+          targetClass: onlineAssessments.targetClass,
+          session: onlineAssessments.session,
+          term: onlineAssessments.term,
+          instructions: onlineAssessments.instructions,
+          durationMinutes: onlineAssessments.durationMinutes,
+          totalMarks: onlineAssessments.totalMarks,
+          opensAt: onlineAssessments.opensAt,
+          closesAt: onlineAssessments.closesAt,
+          maxAttempts: onlineAssessments.maxAttempts,
+          randomiseQuestions: onlineAssessments.randomiseQuestions,
+          randomiseOptions: onlineAssessments.randomiseOptions,
+          poolCount: onlineAssessments.poolCount,
+          distributionConfigJson: onlineAssessments.distributionConfigJson,
+          allowStudentReview: onlineAssessments.allowStudentReview,
+          publishMode: onlineAssessments.publishMode,
+          status: onlineAssessments.status,
+          approvedBy: onlineAssessments.approvedBy,
+          approvedAt: onlineAssessments.approvedAt,
+          createdByName: onlineAssessments.createdByName,
+          createdAt: onlineAssessments.createdAt,
+        })
+        .from(onlineAssessments)
+        .innerJoin(assessmentCategories, eq(onlineAssessments.categoryId, assessmentCategories.id))
+        .innerJoin(subjects, eq(onlineAssessments.subjectId, subjects.id))
+        .orderBy(desc(onlineAssessments.createdAt)),
+      db
+        .select({
+          assessmentId: assessmentQuestionSnapshots.assessmentId,
+          count: sql<number>`count(*)::int`,
+          lowConf: sql<number>`sum(case when needs_review then 1 else 0 end)::int`,
+        })
+        .from(assessmentQuestionSnapshots)
+        .groupBy(assessmentQuestionSnapshots.assessmentId),
+      db
+        .select({
+          assessmentId: onlineAssessmentAttempts.assessmentId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(onlineAssessmentAttempts)
+        .groupBy(onlineAssessmentAttempts.assessmentId),
+    ]);
 
     const snapMap = new Map<number, { count: number; lowConf: number }>();
     snapCounts.forEach((s) => snapMap.set(s.assessmentId, { count: s.count, lowConf: s.lowConf || 0 }));
@@ -1060,7 +1128,7 @@ router.get('/assessments', authenticate, async (req: AuthRequest, res) => {
 
     return res.json({ assessments: formatted });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Failed to fetch assessments' });
+    return res.status(500).json({ error: extractDbErrorMessage(error, 'Failed to fetch assessments') });
   }
 });
 
@@ -1072,49 +1140,51 @@ router.get('/assessments/:id', authenticate, async (req: AuthRequest, res) => {
     const id = Number(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: 'Invalid ID' });
 
-    const [assessment] = await db
-      .select({
-        id: onlineAssessments.id,
-        title: onlineAssessments.title,
-        categoryId: onlineAssessments.categoryId,
-        categoryName: assessmentCategories.name,
-        subjectId: onlineAssessments.subjectId,
-        subjectName: subjects.name,
-        targetClass: onlineAssessments.targetClass,
-        session: onlineAssessments.session,
-        term: onlineAssessments.term,
-        instructions: onlineAssessments.instructions,
-        durationMinutes: onlineAssessments.durationMinutes,
-        totalMarks: onlineAssessments.totalMarks,
-        opensAt: onlineAssessments.opensAt,
-        closesAt: onlineAssessments.closesAt,
-        maxAttempts: onlineAssessments.maxAttempts,
-        randomiseQuestions: onlineAssessments.randomiseQuestions,
-        randomiseOptions: onlineAssessments.randomiseOptions,
-        poolCount: onlineAssessments.poolCount,
-        distributionConfigJson: onlineAssessments.distributionConfigJson,
-        allowStudentReview: onlineAssessments.allowStudentReview,
-        publishMode: onlineAssessments.publishMode,
-        status: onlineAssessments.status,
-        approvedBy: onlineAssessments.approvedBy,
-        approvedAt: onlineAssessments.approvedAt,
-        sourceDocId: onlineAssessments.sourceDocId,
-        createdByName: onlineAssessments.createdByName,
-        createdAt: onlineAssessments.createdAt,
-      })
-      .from(onlineAssessments)
-      .innerJoin(assessmentCategories, eq(onlineAssessments.categoryId, assessmentCategories.id))
-      .innerJoin(subjects, eq(onlineAssessments.subjectId, subjects.id))
-      .where(eq(onlineAssessments.id, id))
-      .limit(1);
+    const [assRows, snapshots] = await Promise.all([
+      db
+        .select({
+          id: onlineAssessments.id,
+          title: onlineAssessments.title,
+          categoryId: onlineAssessments.categoryId,
+          categoryName: assessmentCategories.name,
+          subjectId: onlineAssessments.subjectId,
+          subjectName: subjects.name,
+          targetClass: onlineAssessments.targetClass,
+          session: onlineAssessments.session,
+          term: onlineAssessments.term,
+          instructions: onlineAssessments.instructions,
+          durationMinutes: onlineAssessments.durationMinutes,
+          totalMarks: onlineAssessments.totalMarks,
+          opensAt: onlineAssessments.opensAt,
+          closesAt: onlineAssessments.closesAt,
+          maxAttempts: onlineAssessments.maxAttempts,
+          randomiseQuestions: onlineAssessments.randomiseQuestions,
+          randomiseOptions: onlineAssessments.randomiseOptions,
+          poolCount: onlineAssessments.poolCount,
+          distributionConfigJson: onlineAssessments.distributionConfigJson,
+          allowStudentReview: onlineAssessments.allowStudentReview,
+          publishMode: onlineAssessments.publishMode,
+          status: onlineAssessments.status,
+          approvedBy: onlineAssessments.approvedBy,
+          approvedAt: onlineAssessments.approvedAt,
+          sourceDocId: onlineAssessments.sourceDocId,
+          createdByName: onlineAssessments.createdByName,
+          createdAt: onlineAssessments.createdAt,
+        })
+        .from(onlineAssessments)
+        .innerJoin(assessmentCategories, eq(onlineAssessments.categoryId, assessmentCategories.id))
+        .innerJoin(subjects, eq(onlineAssessments.subjectId, subjects.id))
+        .where(eq(onlineAssessments.id, id))
+        .limit(1),
+      db
+        .select()
+        .from(assessmentQuestionSnapshots)
+        .where(eq(assessmentQuestionSnapshots.assessmentId, id))
+        .orderBy(asc(assessmentQuestionSnapshots.orderIndex)),
+    ]);
 
+    const assessment = assRows[0];
     if (!assessment) return res.status(404).json({ error: 'Assessment not found' });
-
-    const snapshots = await db
-      .select()
-      .from(assessmentQuestionSnapshots)
-      .where(eq(assessmentQuestionSnapshots.assessmentId, id))
-      .orderBy(asc(assessmentQuestionSnapshots.orderIndex));
 
     return res.json({
       assessment: {
@@ -1130,7 +1200,7 @@ router.get('/assessments/:id', authenticate, async (req: AuthRequest, res) => {
       })),
     });
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Failed to load assessment details' });
+    return res.status(500).json({ error: extractDbErrorMessage(error, 'Failed to load assessment details') });
   }
 });
 

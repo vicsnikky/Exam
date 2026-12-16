@@ -27,7 +27,7 @@ import {
   profilePhotos,
 } from './src/db/schema.ts';
 import { eq, ilike, or, and, desc, sql, isNull, ne } from 'drizzle-orm';
-import { authenticate, type AuthRequest } from './src/middleware/auth.ts';
+import { authenticate, clearAuthCache, type AuthRequest } from './src/middleware/auth.ts';
 import { seedDatabase } from './src/db/seed.ts';
 import { generateStudentId, calculateGrade, calculateWaecGrade } from './src/lib/id-generator.ts';
 import { getGeminiClient } from './src/lib/gemini.ts';
@@ -59,12 +59,15 @@ app.use(express.json({ limit: '10mb' }));
 
 // Resilient DB initialization & table ensuring for both local and serverless (Vercel)
 let dbSchemaPromise: Promise<void> | null = null;
+let dbSchemaReady = false;
 let dbSeedStarted = false;
 export async function ensureDbReady(): Promise<void> {
+  if (dbSchemaReady) return;
   if (!dbSchemaPromise) {
     const p = createPool();
     dbSchemaPromise = ensureTablesExist(p)
       .then(() => {
+        dbSchemaReady = true;
         if (!dbSeedStarted) {
           dbSeedStarted = true;
           seedDatabase().catch((err) => {
@@ -85,7 +88,7 @@ if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
 }
 
 app.use(async (req, _res, next) => {
-  if (req.path.startsWith('/api') && req.path !== '/api/health') {
+  if (!dbSchemaReady && req.path.startsWith('/api') && req.path !== '/api/health') {
     await Promise.race([
       ensureDbReady().catch(() => {}),
       new Promise<void>((resolve) => setTimeout(resolve, 6000)),
@@ -507,61 +510,73 @@ app.post('/api/auth/login', async (req, res) => {
 app.get('/api/auth/me', authenticate, async (req: AuthRequest, res) => {
   if (!req.appUser) return res.status(401).json({ error: 'Unauthorized' });
   const tchId = req.appUser.teacherProfile?.teacherId || (req.appUser as any).teacherId;
+  const isVictor =
+    req.appUser.role === 'super_admin' ||
+    req.appUser.email?.toLowerCase() === 'victoralo1862@gmail.com';
+  const canHaveClassAssignment =
+    !isVictor &&
+    req.appUser.role !== 'student' &&
+    req.appUser.role !== 'bursar' &&
+    req.appUser.role !== 'director' &&
+    req.appUser.role !== 'principal';
 
-  let assignedClass: string | null = (req.appUser as any).assignedClass || req.appUser.teacherProfile?.assignedClass || null;
-  if (!assignedClass && req.appUser.role !== 'student') {
+  let assignedClass: string | null = isVictor
+    ? null
+    : (req.appUser as any).assignedClass || req.appUser.teacherProfile?.assignedClass || null;
+
+  const p = createPool();
+  const resolveAssignedClassPromise = (async (): Promise<string | null> => {
+    if (assignedClass || !canHaveClassAssignment) return assignedClass;
     try {
-      if (tchId) {
-        const tRows = await db.select().from(teachers).where(eq(teachers.teacherId, tchId)).limit(1);
-        if (tRows.length > 0 && tRows[0].assignedClass) {
-          assignedClass = tRows[0].assignedClass;
-        }
-      }
-      if (!assignedClass && req.appUser.id) {
-        const tRows = await db.select().from(teachers).where(eq(teachers.userId, req.appUser.id)).limit(1);
-        if (tRows.length > 0 && tRows[0].assignedClass) {
-          assignedClass = tRows[0].assignedClass;
-        }
-      }
-      if (!assignedClass && tchId) {
-        const ctRows = await db.select().from(classTeachers).where(eq(classTeachers.teacherId, tchId)).limit(1);
-        if (ctRows.length > 0 && ctRows[0].className) {
-          assignedClass = ctRows[0].className;
-        }
-      }
-      // Cross-device Supabase fallback
-      if (!assignedClass && tchId) {
-        const { data: sTch } = await supabase.from('teachers').select('assigned_class').eq('teacher_id', tchId).limit(1);
-        if (sTch && sTch[0]?.assigned_class) {
-          assignedClass = sTch[0].assigned_class;
-        }
-      }
-      if (!assignedClass && tchId) {
-        const { data: sCt } = await supabase.from('class_teachers').select('class_name').eq('teacher_id', tchId).limit(1);
-        if (sCt && sCt[0]?.class_name) {
-          assignedClass = sCt[0].class_name;
-        }
-      }
-      if (!assignedClass) {
-        try {
-          const p = createPool();
-          const ctRes = await p.query(
-            `SELECT ct.class_name FROM class_teachers ct 
-             LEFT JOIN teachers t ON (ct.teacher_id = t.teacher_id OR ct.teacher_id = CAST(t.id AS VARCHAR))
-             LEFT JOIN users u ON t.user_id = u.id
-             WHERE ct.teacher_id = $1 OR ct.teacher_id = $2 OR u.email = $3 OR u.id = $4
-             LIMIT 1`,
-            [tchId || '', String(req.appUser.id || ''), req.appUser.email?.toLowerCase() || '', req.appUser.id || 0]
-          );
-          if (ctRes.rows.length > 0 && ctRes.rows[0].class_name) {
-            assignedClass = ctRes.rows[0].class_name;
-          }
-        } catch (_) {}
+      const ctRes = await p.query(
+        `SELECT COALESCE(
+           NULLIF(MAX(t.assigned_class), ''),
+           NULLIF(MAX(ct.class_name), '')
+         ) AS class_name
+         FROM users u
+         LEFT JOIN teachers t ON t.user_id = u.id
+         LEFT JOIN class_teachers ct ON (
+           ct.teacher_id = COALESCE(t.teacher_id, '')
+           OR ct.teacher_id = COALESCE($1, '')
+           OR ct.teacher_id = CAST(u.id AS VARCHAR)
+         )
+         WHERE u.id = $2 OR LOWER(u.email) = $3 OR ($1 != '' AND t.teacher_id = $1)`,
+        [tchId || '', req.appUser?.id || 0, (req.appUser?.email || '').toLowerCase()]
+      );
+      if (ctRes.rows[0]?.class_name) return ctRes.rows[0].class_name;
+    } catch (_) {}
+    return null;
+  })();
+
+  const resolvePhotoPromise = (async (): Promise<string | null> => {
+    if ((req.appUser as any).photoUrl) return (req.appUser as any).photoUrl;
+    try {
+      const email = (req.appUser?.email || '').toLowerCase().trim();
+      const userId = String(req.appUser?.id || '');
+      const stId = (req.appUser?.studentProfile?.studentId || (req.appUser as any).studentId || '').toUpperCase();
+      const tId = (tchId || '').toUpperCase();
+      const pRes = await p.query(
+        `SELECT photo_url FROM profile_photos
+         WHERE identifier = $1 OR identifier = $2 OR identifier = $3 OR identifier = $4
+         ORDER BY updated_at DESC LIMIT 1`,
+        [email, userId, stId || 'none', tId || 'none']
+      );
+      if (pRes.rows[0]?.photo_url) return pRes.rows[0].photo_url;
+      if (req.appUser?.role === 'student' && stId) {
+        const sRow = await db.select({ photoUrl: students.photoUrl }).from(students).where(eq(students.studentId, stId)).limit(1);
+        if (sRow[0]?.photoUrl) return sRow[0].photoUrl;
+      } else if (req.appUser?.id) {
+        const uRow = await db.select({ photoUrl: users.photoUrl }).from(users).where(eq(users.id, req.appUser.id)).limit(1);
+        if (uRow[0]?.photoUrl) return uRow[0].photoUrl;
       }
     } catch (_) {}
-  }
+    return null;
+  })();
 
-  if (!assignedClass) {
+  const [resolvedClass, photoUrl] = await Promise.all([resolveAssignedClassPromise, resolvePhotoPromise]);
+  assignedClass = resolvedClass;
+
+  if (!assignedClass && canHaveClassAssignment) {
     const assignment =
       (tchId ? inMemoryClassTeacherAssignments[tchId] : null) ||
       inMemoryClassTeacherAssignments[String(req.appUser.id)] ||
@@ -575,47 +590,8 @@ app.get('/api/auth/me', authenticate, async (req: AuthRequest, res) => {
     assignedClass = assignment ? assignment.className : null;
   }
 
-  if (req.appUser.role === 'super_admin' || req.appUser.email?.toLowerCase() === 'victoralo1862@gmail.com') {
+  if (isVictor) {
     assignedClass = null;
-  }
-
-  let photoUrl: string | null = (req.appUser as any).photoUrl || null;
-  if (!photoUrl) {
-    try {
-      const email = (req.appUser.email || '').toLowerCase().trim();
-      const userId = String(req.appUser.id || '');
-      const stId = (req.appUser.studentProfile?.studentId || (req.appUser as any).studentId || '').toUpperCase();
-      const tId = (tchId || '').toUpperCase();
-
-      const p = createPool();
-      const pRes = await p.query(
-        `SELECT photo_url FROM profile_photos 
-         WHERE identifier = $1 OR identifier = $2 OR identifier = $3 OR identifier = $4
-         ORDER BY updated_at DESC LIMIT 1`,
-        [email, userId, stId || 'none', tId || 'none']
-      );
-      if (pRes.rows.length > 0 && pRes.rows[0].photo_url) {
-        photoUrl = pRes.rows[0].photo_url;
-      }
-    } catch (_) {}
-  }
-  if (!photoUrl) {
-    try {
-      if (req.appUser.role === 'student') {
-        const sId = (req.appUser.studentProfile?.studentId || (req.appUser as any).studentId || '').toUpperCase();
-        if (sId) {
-          const sRow = await db.select().from(students).where(eq(students.studentId, sId)).limit(1);
-          if (sRow.length > 0 && sRow[0].photoUrl) {
-            photoUrl = sRow[0].photoUrl;
-          }
-        }
-      } else if (req.appUser.id) {
-        const uRow = await db.select().from(users).where(eq(users.id, req.appUser.id)).limit(1);
-        if (uRow.length > 0 && uRow[0].photoUrl) {
-          photoUrl = uRow[0].photoUrl;
-        }
-      }
-    } catch (_) {}
   }
 
   const studentId =
@@ -1690,9 +1666,18 @@ app.put('/api/students/:id', authenticate, async (req: AuthRequest, res) => {
 // ----------------------------------------------------
 // 4. SUBJECT MANAGEMENT
 // ----------------------------------------------------
-app.get('/api/subjects', authenticate, async (req: AuthRequest, res) => {
+let subjectsCache: { data: any[]; expiresAt: number } | null = null;
+function clearSubjectsCache() {
+  subjectsCache = null;
+}
+
+app.get('/api/subjects', authenticate, async (_req: AuthRequest, res) => {
   try {
+    if (subjectsCache && Date.now() < subjectsCache.expiresAt) {
+      return res.json({ subjects: subjectsCache.data });
+    }
     const list = await db.select().from(subjects).orderBy(subjects.name);
+    subjectsCache = { data: list, expiresAt: Date.now() + 20000 };
     return res.json({ subjects: list });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
@@ -1700,6 +1685,7 @@ app.get('/api/subjects', authenticate, async (req: AuthRequest, res) => {
 });
 
 app.post('/api/subjects', authenticate, async (req: AuthRequest, res) => {
+  clearSubjectsCache();
   try {
     const { name, code, description } = req.body;
     if (!name || !code) {
@@ -1751,6 +1737,7 @@ app.post('/api/subjects', authenticate, async (req: AuthRequest, res) => {
 });
 
 app.put('/api/subjects/:id', authenticate, async (req: AuthRequest, res) => {
+  clearSubjectsCache();
   try {
     if (req.appUser?.role === 'student' || req.appUser?.role === 'bursar') {
       return res.status(403).json({ error: 'Academic faculty only' });
@@ -1787,6 +1774,7 @@ app.put('/api/subjects/:id', authenticate, async (req: AuthRequest, res) => {
 });
 
 app.delete('/api/subjects/:id', authenticate, async (req: AuthRequest, res) => {
+  clearSubjectsCache();
   try {
     if (req.appUser?.role === 'student' || req.appUser?.role === 'bursar') {
       return res.status(403).json({ error: 'Academic faculty and school administrators only' });
@@ -2171,12 +2159,27 @@ function persistClassTeachersData() {
   }
 }
 
+let classTeachersCache: { payload: any; expiresAt: number } | null = null;
+
 app.get('/api/class-teachers', async (_req, res) => {
+  if (classTeachersCache && Date.now() < classTeachersCache.expiresAt) {
+    return res.json(classTeachersCache.payload);
+  }
   const p = createPool();
   const freshAssignments: Record<string, any> = {};
+  let dbSuccess = false;
 
   try {
-    const ctRes = await p.query('SELECT class_name, teacher_id, teacher_name, updated_at FROM class_teachers');
+    const [ctRes, tRes] = await Promise.all([
+      p.query('SELECT class_name, teacher_id, teacher_name, updated_at FROM class_teachers'),
+      p.query(
+        `SELECT t.id, t.teacher_id, t.assigned_class, u.first_name, u.last_name, u.email
+         FROM teachers t
+         LEFT JOIN users u ON t.user_id = u.id
+         WHERE t.assigned_class IS NOT NULL AND t.assigned_class != ''`
+      ),
+    ]);
+    dbSuccess = true;
     for (const row of ctRes.rows) {
       if (row.class_name && row.teacher_id) {
         const item = {
@@ -2190,12 +2193,6 @@ app.get('/api/class-teachers', async (_req, res) => {
       }
     }
 
-    const tRes = await p.query(
-      `SELECT t.id, t.teacher_id, t.assigned_class, u.first_name, u.last_name, u.email 
-       FROM teachers t 
-       LEFT JOIN users u ON t.user_id = u.id 
-       WHERE t.assigned_class IS NOT NULL AND t.assigned_class != ''`
-    );
     for (const row of tRes.rows) {
       const tName = `${row.first_name || ''} ${row.last_name || ''}`.trim() || 'Class Teacher';
       const item = {
@@ -2213,44 +2210,46 @@ app.get('/api/class-teachers', async (_req, res) => {
     console.warn('DB class teachers read fallback:', err);
   }
 
-  // Cross-sync with Supabase for multi-device reliability
-  try {
-    const { data: supaCt } = await supabase.from('class_teachers').select('*');
-    if (Array.isArray(supaCt)) {
-      for (const row of supaCt) {
-        if (row.class_name && row.teacher_id) {
-          const item = {
-            teacherId: row.teacher_id,
-            teacherName: row.teacher_name || 'Class Teacher',
-            className: row.class_name,
-            updatedAt: row.updated_at || new Date().toISOString(),
-          };
-          freshAssignments[row.teacher_id] = item;
-          freshAssignments[row.class_name] = item;
+  // Only query Supabase REST if primary Postgres read failed or returned empty
+  if (!dbSuccess || Object.keys(freshAssignments).length === 0) {
+    try {
+      const [ctSupaRes, tchSupaRes] = await Promise.all([
+        supabase.from('class_teachers').select('*'),
+        supabase.from('teachers').select('id, teacher_id, assigned_class').not('assigned_class', 'is', null),
+      ]);
+      const supaCt = ctSupaRes.data;
+      if (Array.isArray(supaCt)) {
+        for (const row of supaCt) {
+          if (row.class_name && row.teacher_id) {
+            const item = {
+              teacherId: row.teacher_id,
+              teacherName: row.teacher_name || 'Class Teacher',
+              className: row.class_name,
+              updatedAt: row.updated_at || new Date().toISOString(),
+            };
+            freshAssignments[row.teacher_id] = item;
+            freshAssignments[row.class_name] = item;
+          }
         }
       }
-    }
-
-    const { data: supaTch } = await supabase
-      .from('teachers')
-      .select('id, teacher_id, assigned_class')
-      .not('assigned_class', 'is', null);
-    if (Array.isArray(supaTch)) {
-      for (const row of supaTch) {
-        if (row.assigned_class && !freshAssignments[row.assigned_class]) {
-          const item = {
-            teacherId: row.teacher_id || String(row.id),
-            teacherName: 'Class Teacher',
-            className: row.assigned_class,
-            updatedAt: new Date().toISOString(),
-          };
-          if (row.teacher_id) freshAssignments[row.teacher_id] = item;
-          freshAssignments[row.assigned_class] = item;
+      const supaTch = tchSupaRes.data;
+      if (Array.isArray(supaTch)) {
+        for (const row of supaTch) {
+          if (row.assigned_class && !freshAssignments[row.assigned_class]) {
+            const item = {
+              teacherId: row.teacher_id || String(row.id),
+              teacherName: 'Class Teacher',
+              className: row.assigned_class,
+              updatedAt: new Date().toISOString(),
+            };
+            if (row.teacher_id) freshAssignments[row.teacher_id] = item;
+            freshAssignments[row.assigned_class] = item;
+          }
         }
       }
+    } catch (supaErr) {
+      console.warn('Supabase class teachers sync note:', supaErr);
     }
-  } catch (supaErr) {
-    console.warn('Supabase class teachers sync note:', supaErr);
   }
 
   // Synchronize canonical in-memory state
@@ -2269,13 +2268,17 @@ app.get('/api/class-teachers', async (_req, res) => {
     }
   });
 
-  return res.json({
+  const payload = {
     assignments: inMemoryClassTeacherAssignments,
     byClass,
-  });
+  };
+  classTeachersCache = { payload, expiresAt: Date.now() + 15000 };
+  return res.json(payload);
 });
 
 app.post('/api/class-teachers', authenticate, async (req: AuthRequest, res) => {
+  classTeachersCache = null;
+  clearAuthCache();
   try {
     const role = req.appUser?.role;
     if (role === 'student') {

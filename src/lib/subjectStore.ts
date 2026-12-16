@@ -94,6 +94,7 @@ export function saveCustomSubjectLocally(newSub: Subject): Subject[] {
   } catch (_) {}
 
   localStorage.setItem(CUSTOM_SUBJECTS_KEY, JSON.stringify(updated));
+  invalidateUnifiedSubjectsCache();
   window.dispatchEvent(new CustomEvent('fis:subjects-updated', { detail: updated }));
   return updated;
 }
@@ -132,10 +133,19 @@ export function deleteSubjectLocally(id: number | string, code?: string, name?: 
     }
   } catch (_) {}
 
+  invalidateUnifiedSubjectsCache();
   window.dispatchEvent(new CustomEvent('fis:subjects-updated', { detail: filtered }));
 }
 
-export async function fetchAllSubjectsUnified(token?: string | null): Promise<Subject[]> {
+let unifiedSubjectsCache: { data: Subject[]; expiresAt: number } | null = null;
+export function invalidateUnifiedSubjectsCache() {
+  unifiedSubjectsCache = null;
+}
+
+export async function fetchAllSubjectsUnified(token?: string | null, forceRefresh = false): Promise<Subject[]> {
+  if (!forceRefresh && unifiedSubjectsCache && Date.now() < unifiedSubjectsCache.expiresAt) {
+    return unifiedSubjectsCache.data;
+  }
   const subjectMapById = new Map<number, Subject>();
   const subjectMapByName = new Map<string, Subject>();
 
@@ -158,61 +168,55 @@ export async function fetchAllSubjectsUnified(token?: string | null): Promise<Su
     registerSubject(s);
   }
 
-  // 2. Direct Supabase Query (gives freshest real-time subjects and newly added subjects)
-  try {
-    const { data: supaSubs } = await supabase
+  // 2 & 3. Fetch backend /api/subjects and Supabase concurrently to halve latency
+  const headers: Record<string, string> = {};
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const [supaOutcome, apiOutcome] = await Promise.allSettled([
+    supabase
       .from('subjects')
       .select('id, name, code, description, status')
-      .order('id', { ascending: true });
-
-    if (supaSubs && supaSubs.length > 0) {
-      for (const s of supaSubs) {
-        if (s.name) {
-          const mapped: Subject = {
-            id: s.id,
-            name: s.name,
-            code: s.code || s.name.slice(0, 4).toUpperCase(),
-            description: s.description || '',
-            status: (s.status as any) || 'active',
-            isCompulsory: s.name.toLowerCase().includes('mathematics') || s.name.toLowerCase().includes('english'),
-            defaultMaxRawScore: s.name.toLowerCase().includes('english') ? 60 : 40,
-          };
-          registerSubject(mapped);
-        }
-      }
-    }
-  } catch (supaErr) {
-    console.warn('Supabase subjects fetch deferred:', supaErr);
-  }
-
-  // 3. Backend API Query
-  try {
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch('/api/subjects', { headers });
-    if (res.ok) {
+      .order('id', { ascending: true }),
+    fetch('/api/subjects', { headers }).then(async (res) => {
+      if (!res.ok) return null;
       const text = await res.text();
       if (text && (text.startsWith('{') || text.startsWith('['))) {
-        const data = JSON.parse(text);
-        const serverSubs: Subject[] = data.subjects || [];
-        for (const s of serverSubs) {
-          if (s.name) {
-            const mapped: Subject = {
-              id: s.id,
-              name: s.name,
-              code: s.code || s.name.slice(0, 4).toUpperCase(),
-              description: s.description || '',
-              status: (s.status as any) || 'active',
-              isCompulsory: s.name.toLowerCase().includes('mathematics') || s.name.toLowerCase().includes('english'),
-              defaultMaxRawScore: s.name.toLowerCase().includes('english') ? 60 : 40,
-            };
-            registerSubject(mapped);
-          }
-        }
+        return JSON.parse(text);
+      }
+      return null;
+    }),
+  ]);
+
+  if (supaOutcome.status === 'fulfilled' && supaOutcome.value?.data?.length) {
+    for (const s of supaOutcome.value.data) {
+      if (s.name) {
+        registerSubject({
+          id: s.id,
+          name: s.name,
+          code: s.code || s.name.slice(0, 4).toUpperCase(),
+          description: s.description || '',
+          status: (s.status as any) || 'active',
+          isCompulsory: s.name.toLowerCase().includes('mathematics') || s.name.toLowerCase().includes('english'),
+          defaultMaxRawScore: s.name.toLowerCase().includes('english') ? 60 : 40,
+        });
       }
     }
-  } catch (e) {
-    console.warn('Backend subjects query deferred:', e);
+  }
+
+  if (apiOutcome.status === 'fulfilled' && apiOutcome.value?.subjects) {
+    for (const s of apiOutcome.value.subjects as Subject[]) {
+      if (s.name) {
+        registerSubject({
+          id: s.id,
+          name: s.name,
+          code: s.code || s.name.slice(0, 4).toUpperCase(),
+          description: s.description || '',
+          status: (s.status as any) || 'active',
+          isCompulsory: s.name.toLowerCase().includes('mathematics') || s.name.toLowerCase().includes('english'),
+          defaultMaxRawScore: s.name.toLowerCase().includes('english') ? 60 : 40,
+        });
+      }
+    }
   }
 
   // 4. Add local custom subjects (only if not already provided by database)
@@ -247,6 +251,7 @@ export async function fetchAllSubjectsUnified(token?: string | null): Promise<Su
 
   // Sort by id ascending
   allList.sort((a, b) => Number(a.id) - Number(b.id));
+  unifiedSubjectsCache = { data: allList, expiresAt: Date.now() + 30000 };
 
   return allList;
 }
