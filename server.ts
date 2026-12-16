@@ -32,6 +32,7 @@ import { seedDatabase } from './src/db/seed.ts';
 import { generateStudentId, calculateGrade, calculateWaecGrade } from './src/lib/id-generator.ts';
 import { getGeminiClient } from './src/lib/gemini.ts';
 import { supabase } from './src/supabaseConfig.ts';
+import assessmentModuleRouter from './src/server/assessmentModule.ts';
 
 dotenv.config();
 
@@ -6616,6 +6617,9 @@ app.post('/api/admin/reset-user-password', authenticate, async (req: AuthRequest
     return res.status(500).json({ error: err.message || 'Failed to reset password' });
   }
 });
+
+// Mount Assessment, Online Examination & Question Bank Module API
+app.use('/api/assessment-module', assessmentModuleRouter);
 
 // Explicit JSON 404 Catch-All for all /api routes (prevents fallthrough to Vite HTML)
 app.all('/api/*', (req, res) => {

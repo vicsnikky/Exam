@@ -30,7 +30,7 @@ import {
 } from '../lib/schoolStore.ts';
 
 interface DashboardHomeProps {
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, extra?: Record<string, string>) => void;
   onSelectStudent: (student: Student) => void;
 }
 
@@ -193,6 +193,12 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     loadStats().finally(() => setLoading(false));
   }, [token]);
 
+  const handleSpaLink = (e: React.MouseEvent<HTMLAnchorElement>, tab: string, extra?: Record<string, string>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    onNavigate(tab, extra);
+  };
+
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
@@ -229,37 +235,50 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
 
           <div className="flex flex-wrap items-center gap-3">
             {canAccessBroadsheet && (
-              <button
-                onClick={() => onNavigate('results')}
+              <a
+                href="/?tab=results"
+                onClick={(e) => handleSpaLink(e, 'results')}
                 className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition shadow-lg shadow-emerald-950/40 cursor-pointer border border-emerald-500/40"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
                 Class Broadsheet {effectiveAssignedClass ? `(${effectiveAssignedClass})` : ''}
-              </button>
+              </a>
             )}
-            <button
-              onClick={() => onNavigate('ss3-mock-teacher')}
+            <a
+              href="/?tab=assessment-management"
+              onClick={(e) => handleSpaLink(e, 'assessment-management')}
+              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition shadow-lg shadow-indigo-950/40 cursor-pointer"
+            >
+              <FileCheck2 className="w-4 h-4 text-amber-300" />
+              Assessment Management
+            </a>
+            <a
+              href="/?tab=ss3-mock-teacher"
+              onClick={(e) => handleSpaLink(e, 'ss3-mock-teacher')}
               className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition shadow-lg shadow-emerald-950/40 cursor-pointer"
             >
               <Award className="w-4 h-4 text-amber-300" />
               SS3 Mock Manager (/400)
-            </button>
+            </a>
 
-            <button
-              onClick={() => onNavigate('question-generator')}
+            <a
+              href="/?tab=question-generator"
+              onClick={(e) => handleSpaLink(e, 'question-generator')}
               className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-2 transition shadow-lg shadow-amber-500/20 cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               AI Question Generator
-            </button>
-            <button
-              onClick={() => onNavigate('register-student')}
+            </a>
+            <a
+              href="/?tab=register-student"
+              onClick={(e) => handleSpaLink(e, 'register-student')}
               className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition border border-slate-700 cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
               Register Student
-            </button>
+            </a>
             <button
+              type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('fis:open-change-password'))}
               className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold rounded-xl text-xs flex items-center gap-2 transition border border-amber-500/30 cursor-pointer"
               title="Change your staff account password"
@@ -275,9 +294,10 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       <div className={`grid gap-3.5 ${isExecutive ? 'grid-cols-2 lg:grid-cols-5' : 'grid-cols-1 sm:grid-cols-3'}`}>
         {isExecutive && (
           <>
-            <div
-              onClick={() => onNavigate('students')}
-              className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-indigo-500/50 transition group"
+            <a
+              href="/?tab=students"
+              onClick={(e) => handleSpaLink(e, 'students')}
+              className="block bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-indigo-500/50 transition group"
             >
               <div className="flex items-center justify-between text-slate-400 text-xs">
                 <span className="font-medium">Total Students</span>
@@ -289,11 +309,12 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                 {stats.totalStudents}
               </div>
               <span className="text-[11px] text-slate-400 mt-0.5 block">Enrolled Scholars</span>
-            </div>
+            </a>
 
-            <div
-              onClick={() => onNavigate('super-admin')}
-              className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-emerald-500/50 transition group"
+            <a
+              href="/?tab=super-admin"
+              onClick={(e) => handleSpaLink(e, 'super-admin')}
+              className="block bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-emerald-500/50 transition group"
             >
               <div className="flex items-center justify-between text-slate-400 text-xs">
                 <span className="font-medium">Total Staff</span>
@@ -304,14 +325,15 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               <div className="text-2xl font-bold text-emerald-300 mt-2 font-mono">
                 {stats.totalTeachers}
               </div>
-              <span className="text-[11px] text-slate-400 mt-0.5 block">Faculty & Executives</span>
-            </div>
+              <span className="text-[11px] text-slate-400 mt-0.5 block">Faculty &amp; Executives</span>
+            </a>
           </>
         )}
 
-        <div
-          onClick={() => onNavigate('quizzes')}
-          className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-purple-500/50 transition group"
+        <a
+          href="/?tab=quizzes"
+          onClick={(e) => handleSpaLink(e, 'quizzes')}
+          className="block bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-purple-500/50 transition group"
         >
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="font-medium">Total Quizzes</span>
@@ -322,12 +344,13 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           <div className="text-2xl font-bold text-white mt-2 font-mono">
             {stats.totalQuizzes}
           </div>
-          <span className="text-[11px] text-slate-400 mt-0.5 block">Created & Assigned</span>
-        </div>
+          <span className="text-[11px] text-slate-400 mt-0.5 block">Created &amp; Assigned</span>
+        </a>
 
-        <div
-          onClick={() => onNavigate('question-generator')}
-          className="bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-amber-500/50 transition group"
+        <a
+          href="/?tab=assessment-management&sub=bank"
+          onClick={(e) => handleSpaLink(e, 'assessment-management', { sub: 'bank' })}
+          className="block bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-amber-500/50 transition group"
         >
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="font-medium">Question Bank</span>
@@ -338,12 +361,13 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           <div className="text-2xl font-bold text-white mt-2 font-mono">
             {stats.totalQuestions}
           </div>
-          <span className="text-[11px] text-slate-400 mt-0.5 block">AI & Manual MCQs</span>
-        </div>
+          <span className="text-[11px] text-slate-400 mt-0.5 block">AI &amp; Manual MCQs</span>
+        </a>
 
-        <div
-          onClick={() => onNavigate(canAccessBroadsheet ? 'results' : 'add-score')}
-          className={`bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-teal-500/50 transition group ${isExecutive ? 'col-span-2 lg:col-span-1' : ''}`}
+        <a
+          href={`/?tab=${canAccessBroadsheet ? 'results' : 'add-score'}`}
+          onClick={(e) => handleSpaLink(e, canAccessBroadsheet ? 'results' : 'add-score')}
+          className={`block bg-slate-800/80 border border-slate-700 p-4 rounded-2xl cursor-pointer hover:border-teal-500/50 transition group ${isExecutive ? 'col-span-2 lg:col-span-1' : ''}`}
         >
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="font-medium">Assessments</span>
@@ -355,7 +379,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
             {stats.totalAssessments}
           </div>
           <span className="text-[11px] text-slate-400 mt-0.5 block">All Subjects</span>
-        </div>
+        </a>
       </div>
 
       {/* Two Column Grid: Recent Results & Recently Registered Students */}
@@ -371,13 +395,14 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">Continuous assessments and online tests</p>
             </div>
-            <button
-              onClick={() => onNavigate(canAccessBroadsheet ? 'results' : 'add-score')}
+            <a
+              href={`/?tab=${canAccessBroadsheet ? 'results' : 'add-score'}`}
+              onClick={(e) => handleSpaLink(e, canAccessBroadsheet ? 'results' : 'add-score')}
               className="text-xs text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
             >
               View All
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           {recentResults.length === 0 ? (
@@ -390,7 +415,27 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                 <div key={`dash_res_${r.id}_${idx}`} className="py-3 flex items-center justify-between">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-semibold text-white text-xs">{r.studentName}</span>
+                      {r.studentId ? (
+                        <a
+                          href={`/?tab=student-profile&student=${encodeURIComponent(r.studentId)}`}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            onSelectStudent({
+                              id: r.studentDbId || r.studentId,
+                              studentId: r.studentId,
+                              firstName: r.studentName?.split(' ')[0] || r.studentName,
+                              surname: r.studentName?.split(' ').slice(1).join(' ') || '',
+                              currentClass: r.class,
+                            } as Student);
+                          }}
+                          className="font-semibold text-white text-xs hover:text-emerald-300 hover:underline"
+                        >
+                          {r.studentName}
+                        </a>
+                      ) : (
+                        <span className="font-semibold text-white text-xs">{r.studentName}</span>
+                      )}
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-emerald-400">
                         {r.studentId}
                       </span>
@@ -429,13 +474,14 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">Assigned unique admission IDs</p>
             </div>
-            <button
-              onClick={() => onNavigate('students')}
+            <a
+              href="/?tab=students"
+              onClick={(e) => handleSpaLink(e, 'students')}
               className="text-xs text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
             >
               Browse All
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           {recentStudents.length === 0 ? (
@@ -444,48 +490,62 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-700/60">
-              {recentStudents.map((st, idx) => (
-                <div
-                  key={`dash_st_${st.id}_${st.studentId || ''}_${idx}`}
-                  onClick={() => onSelectStudent(st)}
-                  className="py-3 flex items-center justify-between cursor-pointer hover:bg-slate-700/30 px-2 rounded-xl transition"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 text-indigo-300 flex items-center justify-center text-xs font-bold shrink-0">
-                      {st.surname?.[0] || 'S'}{st.firstName?.[0] || 'C'}
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-white">
-                        {formatStudentFullName(st)}
-                      </h4>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                        <span className="font-mono text-emerald-400">{st.studentId}</span>
-                        <span>• {st.currentClass}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      onClick={() => onSelectStudent(st)}
-                      className="text-[11px] text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      Profile
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
+              {recentStudents.map((st, idx) => {
+                const profileHref = `/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`;
+                return (
+                  <div
+                    key={`dash_st_${st.id}_${st.studentId || ''}_${idx}`}
+                    className="py-3 flex items-center justify-between hover:bg-slate-700/30 px-2 rounded-xl transition"
+                  >
                     <a
-                      href={`/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="Open profile in new tab"
-                      className="p-1 text-emerald-400 hover:text-white rounded hover:bg-slate-700/60"
+                      href={profileHref}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        onSelectStudent(st);
+                      }}
+                      className="flex items-center gap-3 flex-1 min-w-0 cursor-pointer group"
                     >
-                      <ExternalLink className="w-3 h-3" />
+                      <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 text-indigo-300 flex items-center justify-center text-xs font-bold shrink-0">
+                        {st.surname?.[0] || 'S'}{st.firstName?.[0] || 'C'}
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-xs font-bold text-white group-hover:text-emerald-300 transition truncate">
+                          {formatStudentFullName(st)}
+                        </h4>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                          <span className="font-mono text-emerald-400">{st.studentId}</span>
+                          <span>• {st.currentClass}</span>
+                        </div>
+                      </div>
                     </a>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <a
+                        href={profileHref}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                          e.preventDefault();
+                          onSelectStudent(st);
+                        }}
+                        className="text-[11px] text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        Profile
+                        <ArrowRight className="w-3 h-3" />
+                      </a>
+                      <a
+                        href={profileHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open profile in new tab"
+                        className="p-1 text-emerald-400 hover:text-white rounded hover:bg-slate-700/60"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

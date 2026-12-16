@@ -357,3 +357,147 @@ export const complaints = pgTable('complaints', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   resolvedAt: timestamp('resolved_at'),
 });
+
+// ====================================================
+// ASSESSMENT, ONLINE EXAMINATION & QUESTION BANK MODULE
+// ====================================================
+
+export const assessmentCategories = pgTable('assessment_categories', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  slug: text('slug').notNull().unique(),
+  description: text('description'),
+  isDefault: boolean('is_default').default(false).notNull(),
+  schoolId: integer('school_id').references(() => schools.id),
+  createdBy: text('created_by'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const questionBankItems = pgTable('question_bank_items', {
+  id: serial('id').primaryKey(),
+  subjectId: integer('subject_id').references(() => subjects.id).notNull(),
+  classLevel: text('class_level').notNull(),
+  topic: text('topic').notNull().default('General'),
+  difficulty: text('difficulty').notNull().default('Medium'), // Easy | Medium | Hard
+  questionType: text('question_type').notNull().default('mcq'), // mcq | true_false | fill_blank | short_answer | essay
+  marks: numeric('marks').notNull().default('1'),
+  questionText: text('question_text').notNull(),
+  optionsJson: text('options_json'), // JSON array of { key, text, imageUrl? }
+  correctAnswer: text('correct_answer'),
+  acceptedAnswersJson: text('accepted_answers_json'), // JSON array of acceptable string variations
+  caseSensitive: boolean('case_sensitive').default(false).notNull(),
+  explanation: text('explanation'),
+  mediaUrl: text('media_url'),
+  source: text('source').notNull().default('manual'), // manual | document_extract | bank_import
+  extractionConfidence: text('extraction_confidence').default('high'), // high | medium | low
+  createdByUserId: integer('created_by_user_id'),
+  createdByName: text('created_by_name'),
+  schoolId: integer('school_id').references(() => schools.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const uploadedAssessmentDocs = pgTable('uploaded_assessment_docs', {
+  id: serial('id').primaryKey(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  fileSize: integer('file_size').notNull(),
+  extractedText: text('extracted_text'),
+  extractedImagesJson: text('extracted_images_json'),
+  extractionStatus: text('extraction_status').notNull().default('completed'),
+  lowConfidenceCount: integer('low_confidence_count').default(0).notNull(),
+  uploadedByUserId: integer('uploaded_by_user_id'),
+  schoolId: integer('school_id').references(() => schools.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const onlineAssessments = pgTable('online_assessments', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  categoryId: integer('category_id').references(() => assessmentCategories.id).notNull(),
+  subjectId: integer('subject_id').references(() => subjects.id).notNull(),
+  targetClass: text('target_class').notNull(),
+  session: text('session').notNull().default('2026/2027'),
+  term: text('term').notNull().default('First Term'),
+  instructions: text('instructions'),
+  durationMinutes: integer('duration_minutes').notNull().default(30),
+  totalMarks: numeric('total_marks').notNull().default('100'),
+  opensAt: timestamp('opens_at'),
+  closesAt: timestamp('closes_at'),
+  maxAttempts: integer('max_attempts').notNull().default(1),
+  randomiseQuestions: boolean('randomise_questions').notNull().default(false),
+  randomiseOptions: boolean('randomise_options').notNull().default(false),
+  poolCount: integer('pool_count'),
+  distributionConfigJson: text('distribution_config_json'),
+  allowStudentReview: boolean('allow_student_review').notNull().default(true),
+  publishMode: text('publish_mode').notNull().default('immediate'), // immediate | after_approval
+  status: text('status').notNull().default('draft'), // draft | published | archived
+  approvedBy: text('approved_by'),
+  approvedAt: timestamp('approved_at'),
+  sourceDocId: integer('source_doc_id').references(() => uploadedAssessmentDocs.id),
+  createdByUserId: integer('created_by_user_id'),
+  createdByName: text('created_by_name'),
+  schoolId: integer('school_id').references(() => schools.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const assessmentQuestionSnapshots = pgTable('assessment_question_snapshots', {
+  id: serial('id').primaryKey(),
+  assessmentId: integer('assessment_id').references(() => onlineAssessments.id, { onDelete: 'cascade' }).notNull(),
+  sourceBankQuestionId: integer('source_bank_question_id'),
+  orderIndex: integer('order_index').notNull().default(0),
+  questionType: text('question_type').notNull().default('mcq'),
+  topic: text('topic').default('General'),
+  difficulty: text('difficulty').default('Medium'),
+  marks: numeric('marks').notNull().default('1'),
+  questionText: text('question_text').notNull(),
+  optionsJson: text('options_json'),
+  correctAnswer: text('correct_answer'),
+  acceptedAnswersJson: text('accepted_answers_json'),
+  caseSensitive: boolean('case_sensitive').notNull().default(false),
+  explanation: text('explanation'),
+  mediaUrl: text('media_url'),
+  needsReview: boolean('needs_review').notNull().default(false),
+  extractionConfidence: text('extraction_confidence').default('high'),
+  reviewNote: text('review_note'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const onlineAssessmentAttempts = pgTable('online_assessment_attempts', {
+  id: serial('id').primaryKey(),
+  assessmentId: integer('assessment_id').references(() => onlineAssessments.id).notNull(),
+  studentId: integer('student_id').references(() => students.id).notNull(),
+  attemptNumber: integer('attempt_number').notNull().default(1),
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  assignedQuestionsJson: text('assigned_questions_json').notNull(),
+  startedAt: timestamp('started_at').defaultNow().notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  submittedAt: timestamp('submitted_at'),
+  timeTakenSeconds: integer('time_taken_seconds').default(0).notNull(),
+  status: text('status').notNull().default('in_progress'), // in_progress | submitted | pending_grading | graded
+  isPublishedToStudent: boolean('is_published_to_student').notNull().default(false),
+  objectiveMarks: numeric('objective_marks').notNull().default('0'),
+  subjectiveMarks: numeric('subjective_marks').notNull().default('0'),
+  totalMarksObtained: numeric('total_marks_obtained').notNull().default('0'),
+  totalAvailableMarks: numeric('total_available_marks').notNull().default('0'),
+  percentage: numeric('percentage').notNull().default('0'),
+  teacherFeedback: text('teacher_feedback'),
+  gradedBy: text('graded_by'),
+  gradedAt: timestamp('graded_at'),
+  schoolId: integer('school_id').references(() => schools.id),
+});
+
+export const onlineAssessmentResponses = pgTable('online_assessment_responses', {
+  id: serial('id').primaryKey(),
+  attemptId: integer('attempt_id').references(() => onlineAssessmentAttempts.id, { onDelete: 'cascade' }).notNull(),
+  questionSnapshotId: integer('question_snapshot_id').references(() => assessmentQuestionSnapshots.id, { onDelete: 'cascade' }).notNull(),
+  studentAnswer: text('student_answer'),
+  isCorrect: boolean('is_correct'),
+  marksAwarded: numeric('marks_awarded').default('0').notNull(),
+  maxMarks: numeric('max_marks').notNull().default('1'),
+  autoGraded: boolean('auto_graded').notNull().default(false),
+  teacherComment: text('teacher_comment'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+

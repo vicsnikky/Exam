@@ -228,3 +228,144 @@ export interface SS3MockProgressPoint {
   subjectsCount: number;
 }
 
+// ====================================================
+// ASSESSMENT, ONLINE EXAMINATION & QUESTION BANK MODULE TYPES
+// ====================================================
+
+export type OnlineQuestionType = 'mcq' | 'true_false' | 'fill_blank' | 'short_answer' | 'essay';
+export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard';
+export type ExtractionConfidence = 'high' | 'medium' | 'low';
+
+export interface QuestionOptionItem {
+  key: string; // 'A', 'B', 'C', 'D', or 'True', 'False'
+  text: string;
+  imageUrl?: string | null;
+}
+
+export interface AssessmentCategory {
+  id: number;
+  name: string;
+  slug: string;
+  description?: string | null;
+  isDefault: boolean;
+  assessmentCount?: number;
+  createdBy?: string | null;
+  createdAt?: string;
+}
+
+export interface QuestionBankItem {
+  id: number;
+  subjectId: number;
+  subjectName?: string;
+  classLevel: string;
+  topic: string;
+  difficulty: DifficultyLevel;
+  questionType: OnlineQuestionType;
+  marks: number;
+  questionText: string;
+  options: QuestionOptionItem[];
+  correctAnswer?: string | null;
+  acceptedAnswers: string[];
+  caseSensitive: boolean;
+  explanation?: string | null;
+  mediaUrl?: string | null;
+  source: string;
+  extractionConfidence?: ExtractionConfidence;
+  createdByName?: string | null;
+  createdAt: string;
+}
+
+export interface AssessmentQuestionSnapshot {
+  id?: number;
+  assessmentId?: number;
+  sourceBankQuestionId?: number | null;
+  orderIndex: number;
+  questionType: OnlineQuestionType;
+  topic: string;
+  difficulty: DifficultyLevel;
+  marks: number;
+  questionText: string;
+  options: QuestionOptionItem[];
+  correctAnswer?: string | null;
+  acceptedAnswers: string[];
+  caseSensitive: boolean;
+  explanation?: string | null;
+  mediaUrl?: string | null;
+  needsReview: boolean;
+  extractionConfidence: ExtractionConfidence;
+  reviewNote?: string | null;
+}
+
+export interface OnlineAssessment {
+  id: number;
+  title: string;
+  categoryId: number;
+  categoryName?: string;
+  subjectId: number;
+  subjectName?: string;
+  targetClass: string;
+  session: string;
+  term: string;
+  instructions?: string | null;
+  durationMinutes: number;
+  totalMarks: number;
+  opensAt?: string | null;
+  closesAt?: string | null;
+  maxAttempts: number;
+  randomiseQuestions: boolean;
+  randomiseOptions: boolean;
+  poolCount?: number | null;
+  distributionConfig?: {
+    byDifficulty?: Record<string, number>;
+    byTopic?: Record<string, number>;
+  } | null;
+  allowStudentReview: boolean;
+  publishMode: 'immediate' | 'after_approval';
+  status: 'draft' | 'published' | 'archived';
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  questionCount?: number;
+  lowConfidenceCount?: number;
+  attemptCount?: number;
+  createdByName?: string | null;
+  createdAt: string;
+  // Student contextual fields
+  computedStatus?: 'Upcoming' | 'Available' | 'In Progress' | 'Submitted' | 'Pending Grading' | 'Completed' | 'Closed';
+  attemptsUsed?: number;
+  activeAttemptId?: number | null;
+  latestAttemptId?: number | null;
+}
+
+export interface OnlineAttemptRecord {
+  id: number;
+  assessmentId: number;
+  assessmentTitle?: string;
+  categoryName?: string;
+  subjectId?: number;
+  subjectName?: string;
+  targetClass?: string;
+  session?: string;
+  term?: string;
+  studentId: number;
+  studentNumber?: string;
+  studentName?: string;
+  studentClass?: string;
+  attemptNumber: number;
+  startedAt: string;
+  expiresAt: string;
+  submittedAt?: string | null;
+  timeTakenSeconds: number;
+  status: 'in_progress' | 'submitted' | 'pending_grading' | 'graded';
+  isPublishedToStudent: boolean;
+  objectiveMarks: number;
+  subjectiveMarks: number;
+  totalMarksObtained: number;
+  totalAvailableMarks: number;
+  percentage: number;
+  teacherFeedback?: string | null;
+  gradedBy?: string | null;
+  gradedAt?: string | null;
+  allowStudentReview?: boolean;
+}
+
+

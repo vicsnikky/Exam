@@ -63,7 +63,14 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
   const isTeacherUser = Boolean(user && user.role !== 'student' && user.role !== 'bursar');
   const canAccessBroadsheet = isExecutive || isClassTeacher || isTeacherUser;
 
-  const [viewMode, setViewMode] = useState<'broadsheet' | 'ledger'>('broadsheet');
+  const [viewMode, setViewMode] = useState<'broadsheet' | 'ledger'>(() => {
+    try {
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'ledger') {
+        return 'ledger';
+      }
+    } catch {}
+    return 'broadsheet';
+  });
   const [results, setResults] = useState<any[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(false);
@@ -142,7 +149,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
 
   // Filters
   const [studentQuery, setStudentQuery] = useState('');
-  const [selectedClass, setSelectedClass] = useState('all');
+  const [selectedClass, setSelectedClass] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') return new URLSearchParams(window.location.search).get('class') || 'all';
+    } catch {}
+    return 'all';
+  });
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
   const [selectedTerm, setSelectedTerm] = useState('all');
   const [selectedSession, setSelectedSession] = useState('all');
@@ -470,8 +482,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
 
       {/* Sub Navigation Tabs: Class Broadsheet vs All Score Records */}
       <div className="flex border-b border-slate-700 gap-2">
-        <button
-          onClick={() => setViewMode('broadsheet')}
+        <a
+          href="/?tab=results&view=broadsheet"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            setViewMode('broadsheet');
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.set('view', 'broadsheet');
+              window.history.replaceState({}, '', url.toString());
+            }
+          }}
           className={`px-4 py-2.5 text-xs font-bold rounded-t-xl transition cursor-pointer flex items-center gap-2 border-t border-x ${
             viewMode === 'broadsheet'
               ? 'bg-slate-800 text-emerald-400 border-slate-700 shadow-sm'
@@ -480,9 +502,19 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
         >
           <FileSpreadsheet className="w-4 h-4 text-amber-400" />
           Class Broadsheet View (Editable Subject Matrix & Averages)
-        </button>
-        <button
-          onClick={() => setViewMode('ledger')}
+        </a>
+        <a
+          href="/?tab=results&view=ledger"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            setViewMode('ledger');
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.set('view', 'ledger');
+              window.history.replaceState({}, '', url.toString());
+            }
+          }}
           className={`px-4 py-2.5 text-xs font-bold rounded-t-xl transition cursor-pointer flex items-center gap-2 border-t border-x ${
             viewMode === 'ledger'
               ? 'bg-slate-800 text-emerald-400 border-slate-700 shadow-sm'
@@ -490,8 +522,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
           }`}
         >
           <FileText className="w-4 h-4 text-indigo-400" />
-          All Score Ledgers & Audit Log ({results.length})
-        </button>
+          All Score Ledgers &amp; Audit Log ({results.length})
+        </a>
       </div>
 
       {viewMode === 'broadsheet' && (
@@ -610,19 +642,24 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ onSelectStudent }) => 
                       <tr key={`rv_res_${r.id}_${idx}`} className="hover:bg-slate-700/30 transition">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-1.5">
-                            <span
-                              onClick={() => onSelectStudent?.({
-                                id: r.studentDbId || r.studentId,
-                                studentId: r.studentId,
-                                firstName: r.studentName?.split(' ')[0] || r.studentName,
-                                surname: r.studentName?.split(' ').slice(1).join(' ') || '',
-                                currentClass: r.class,
-                              })}
-                              className={`font-semibold text-white block ${onSelectStudent ? 'cursor-pointer hover:text-emerald-400 hover:underline transition' : ''}`}
-                              title={onSelectStudent ? `Click to view ${r.studentName}'s complete student profile` : undefined}
+                            <a
+                              href={`/?tab=student-profile&student=${encodeURIComponent(r.studentId || String(r.studentDbId || ''))}&term=${encodeURIComponent(r.term || 'First Term')}`}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0 || !onSelectStudent) return;
+                                e.preventDefault();
+                                onSelectStudent({
+                                  id: r.studentDbId || r.studentId,
+                                  studentId: r.studentId,
+                                  firstName: r.studentName?.split(' ')[0] || r.studentName,
+                                  surname: r.studentName?.split(' ').slice(1).join(' ') || '',
+                                  currentClass: r.class,
+                                });
+                              }}
+                              className="font-semibold text-white block cursor-pointer hover:text-emerald-400 hover:underline transition"
+                              title={`Click to view or open ${r.studentName}'s profile in new tab`}
                             >
                               {r.studentName}
-                            </span>
+                            </a>
                             {r.studentId && (
                               <a
                                 href={`/?tab=student-profile&student=${encodeURIComponent(r.studentId)}&term=${encodeURIComponent(r.term || 'First Term')}`}

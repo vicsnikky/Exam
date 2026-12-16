@@ -228,6 +228,8 @@ export const ClassBroadsheet: React.FC = () => {
   // Filters & Scope: Default to assigned class for Class Teachers, or saved/active class for Executives
   const [selectedClass, setSelectedClassState] = useState<string>(() => {
     if (typeof window !== 'undefined') {
+      const urlCls = new URLSearchParams(window.location.search).get('class');
+      if (urlCls) return urlCls;
       const saved = sessionStorage.getItem('fis_broadsheet_selected_class');
       if (saved) return saved;
     }
@@ -239,6 +241,11 @@ export const ClassBroadsheet: React.FC = () => {
     setSelectedClassState(cls);
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('fis_broadsheet_selected_class', cls);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('class', cls);
+        window.history.replaceState({}, '', url.toString());
+      } catch {}
     }
   };
   const [selectedTerm, setSelectedTerm] = useState<string>('First Term');
@@ -3153,9 +3160,13 @@ export const ClassBroadsheet: React.FC = () => {
                       {/* Student Name & ID & Guardian details */}
                       <td className="py-2.5 px-3 font-semibold text-white sticky left-12 bg-slate-850 group-hover:bg-slate-750 z-10 border-r border-slate-700">
                         <div className="flex items-start justify-between gap-1.5">
-                          <div className="truncate max-w-[150px]" title={studentName}>
+                          <a
+                            href={`/?tab=student-profile&student=${encodeURIComponent(row.student.studentId || String(row.student.id))}&term=${encodeURIComponent(selectedTerm)}`}
+                            className="truncate max-w-[150px] hover:text-emerald-300 hover:underline transition"
+                            title={`${studentName} — Right-click to open profile & report card in new tab`}
+                          >
                             {studentName}
-                          </div>
+                          </a>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"

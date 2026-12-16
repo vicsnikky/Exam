@@ -262,6 +262,154 @@ export async function ensureTablesExist(pool: Pool) {
     );
     CREATE INDEX IF NOT EXISTS idx_student_comments_student_id ON student_comments(student_id);
     CREATE INDEX IF NOT EXISTS idx_student_comments_term_session ON student_comments(term, session);
+
+    -- Assessment, Online Examination & Question Bank Module Tables
+    CREATE TABLE IF NOT EXISTS assessment_categories (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      description TEXT,
+      is_default BOOLEAN DEFAULT FALSE NOT NULL,
+      school_id INTEGER REFERENCES schools(id),
+      created_by TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS question_bank_items (
+      id SERIAL PRIMARY KEY,
+      subject_id INTEGER REFERENCES subjects(id) NOT NULL,
+      class_level TEXT NOT NULL,
+      topic TEXT NOT NULL DEFAULT 'General',
+      difficulty TEXT NOT NULL DEFAULT 'Medium',
+      question_type TEXT NOT NULL DEFAULT 'mcq',
+      marks NUMERIC NOT NULL DEFAULT 1,
+      question_text TEXT NOT NULL,
+      options_json TEXT,
+      correct_answer TEXT,
+      accepted_answers_json TEXT,
+      case_sensitive BOOLEAN DEFAULT FALSE NOT NULL,
+      explanation TEXT,
+      media_url TEXT,
+      source TEXT NOT NULL DEFAULT 'manual',
+      extraction_confidence TEXT DEFAULT 'high',
+      created_by_user_id INTEGER,
+      created_by_name TEXT,
+      school_id INTEGER REFERENCES schools(id),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_qbank_subject_class ON question_bank_items(subject_id, class_level);
+    CREATE INDEX IF NOT EXISTS idx_qbank_type_diff ON question_bank_items(question_type, difficulty);
+
+    CREATE TABLE IF NOT EXISTS uploaded_assessment_docs (
+      id SERIAL PRIMARY KEY,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      extracted_text TEXT,
+      extracted_images_json TEXT,
+      extraction_status TEXT NOT NULL DEFAULT 'completed',
+      low_confidence_count INTEGER DEFAULT 0 NOT NULL,
+      uploaded_by_user_id INTEGER,
+      school_id INTEGER REFERENCES schools(id),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS online_assessments (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      category_id INTEGER REFERENCES assessment_categories(id) NOT NULL,
+      subject_id INTEGER REFERENCES subjects(id) NOT NULL,
+      target_class TEXT NOT NULL,
+      session TEXT NOT NULL DEFAULT '2026/2027',
+      term TEXT NOT NULL DEFAULT 'First Term',
+      instructions TEXT,
+      duration_minutes INTEGER NOT NULL DEFAULT 30,
+      total_marks NUMERIC NOT NULL DEFAULT 100,
+      opens_at TIMESTAMP,
+      closes_at TIMESTAMP,
+      max_attempts INTEGER NOT NULL DEFAULT 1,
+      randomise_questions BOOLEAN DEFAULT FALSE NOT NULL,
+      randomise_options BOOLEAN DEFAULT FALSE NOT NULL,
+      pool_count INTEGER,
+      distribution_config_json TEXT,
+      allow_student_review BOOLEAN DEFAULT TRUE NOT NULL,
+      publish_mode TEXT NOT NULL DEFAULT 'immediate',
+      status TEXT NOT NULL DEFAULT 'draft',
+      approved_by TEXT,
+      approved_at TIMESTAMP,
+      source_doc_id INTEGER REFERENCES uploaded_assessment_docs(id),
+      created_by_user_id INTEGER,
+      created_by_name TEXT,
+      school_id INTEGER REFERENCES schools(id),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_online_assessments_status_class ON online_assessments(status, target_class);
+    CREATE INDEX IF NOT EXISTS idx_online_assessments_cat_sub ON online_assessments(category_id, subject_id);
+
+    CREATE TABLE IF NOT EXISTS assessment_question_snapshots (
+      id SERIAL PRIMARY KEY,
+      assessment_id INTEGER REFERENCES online_assessments(id) ON DELETE CASCADE NOT NULL,
+      source_bank_question_id INTEGER,
+      order_index INTEGER NOT NULL DEFAULT 0,
+      question_type TEXT NOT NULL DEFAULT 'mcq',
+      topic TEXT DEFAULT 'General',
+      difficulty TEXT DEFAULT 'Medium',
+      marks NUMERIC NOT NULL DEFAULT 1,
+      question_text TEXT NOT NULL,
+      options_json TEXT,
+      correct_answer TEXT,
+      accepted_answers_json TEXT,
+      case_sensitive BOOLEAN DEFAULT FALSE NOT NULL,
+      explanation TEXT,
+      media_url TEXT,
+      needs_review BOOLEAN DEFAULT FALSE NOT NULL,
+      extraction_confidence TEXT DEFAULT 'high',
+      review_note TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_snapshots_assessment ON assessment_question_snapshots(assessment_id, order_index);
+
+    CREATE TABLE IF NOT EXISTS online_assessment_attempts (
+      id SERIAL PRIMARY KEY,
+      assessment_id INTEGER REFERENCES online_assessments(id) NOT NULL,
+      student_id INTEGER REFERENCES students(id) NOT NULL,
+      attempt_number INTEGER NOT NULL DEFAULT 1,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      assigned_questions_json TEXT NOT NULL,
+      started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      expires_at TIMESTAMP NOT NULL,
+      submitted_at TIMESTAMP,
+      time_taken_seconds INTEGER DEFAULT 0 NOT NULL,
+      status TEXT NOT NULL DEFAULT 'in_progress',
+      is_published_to_student BOOLEAN DEFAULT FALSE NOT NULL,
+      objective_marks NUMERIC NOT NULL DEFAULT 0,
+      subjective_marks NUMERIC NOT NULL DEFAULT 0,
+      total_marks_obtained NUMERIC NOT NULL DEFAULT 0,
+      total_available_marks NUMERIC NOT NULL DEFAULT 0,
+      percentage NUMERIC NOT NULL DEFAULT 0,
+      teacher_feedback TEXT,
+      graded_by TEXT,
+      graded_at TIMESTAMP,
+      school_id INTEGER REFERENCES schools(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_attempts_assessment_student ON online_assessment_attempts(assessment_id, student_id);
+    CREATE INDEX IF NOT EXISTS idx_attempts_student_status ON online_assessment_attempts(student_id, status);
+
+    CREATE TABLE IF NOT EXISTS online_assessment_responses (
+      id SERIAL PRIMARY KEY,
+      attempt_id INTEGER REFERENCES online_assessment_attempts(id) ON DELETE CASCADE NOT NULL,
+      question_snapshot_id INTEGER REFERENCES assessment_question_snapshots(id) ON DELETE CASCADE NOT NULL,
+      student_answer TEXT,
+      is_correct BOOLEAN,
+      marks_awarded NUMERIC NOT NULL DEFAULT 0,
+      max_marks NUMERIC NOT NULL DEFAULT 1,
+      auto_graded BOOLEAN DEFAULT FALSE NOT NULL,
+      teacher_comment TEXT,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+      CONSTRAINT uq_online_attempt_response UNIQUE (attempt_id, question_snapshot_id)
+    );
   `;
 
   try {
@@ -272,6 +420,28 @@ export async function ensureTablesExist(pool: Pool) {
     } else {
       console.warn('ensureTablesExist warning:', err.message);
     }
+  }
+
+  // Ensure default Assessment Categories exist
+  const defaultCategories = [
+    { name: 'Holiday Assessment', slug: 'holiday-assessment', description: 'Holiday and vacation take-home online assessments' },
+    { name: 'Revision Test', slug: 'revision-test', description: 'Topic and syllabus revision assessments' },
+    { name: 'Weekly Test', slug: 'weekly-test', description: 'Continuous weekly subject tests' },
+    { name: 'First Term Examination', slug: 'first-term-examination', description: 'First term formal online examination' },
+    { name: 'Second Term Examination', slug: 'second-term-examination', description: 'Second term formal online examination' },
+    { name: 'Third Term Examination', slug: 'third-term-examination', description: 'Third term promotion examination' },
+    { name: 'Mock Examination', slug: 'mock-examination', description: 'Preparatory mock examinations' },
+  ];
+
+  for (const cat of defaultCategories) {
+    try {
+      await pool.query(
+        `INSERT INTO assessment_categories (name, slug, description, is_default, school_id, created_by)
+         VALUES ($1, $2, $3, true, 1, 'System')
+         ON CONFLICT (slug) DO NOTHING;`,
+        [cat.name, cat.slug, cat.description]
+      );
+    } catch (_) {}
   }
 
   // Ensure ALL baseline subjects exist (especially Christian Religious Studies 'CRS')

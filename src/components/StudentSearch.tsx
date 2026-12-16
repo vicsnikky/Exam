@@ -40,7 +40,14 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
   const isSuperAdmin = user?.role === 'super_admin' || user?.role === 'director' || user?.role === 'principal' || user?.role === 'admin';
 
   const [query, setQuery] = useState(initialQuery);
-  const [selectedClass, setSelectedClass] = useState('all');
+  const [selectedClass, setSelectedClass] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        return new URLSearchParams(window.location.search).get('class') || 'all';
+      }
+    } catch {}
+    return 'all';
+  });
   const [masterStudents, setMasterStudents] = useState<Student[]>(() => getLocalStudents());
   const [loading, setLoading] = useState(false);
   const [deleteModal, setDeleteModal] = useState<{ isOpen: boolean; student: Student | null }>({
@@ -148,6 +155,14 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
 
   const handleClassChange = (newClass: string) => {
     setSelectedClass(newClass);
+    try {
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (newClass && newClass !== 'all') url.searchParams.set('class', newClass);
+        else url.searchParams.delete('class');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {}
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -297,13 +312,22 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-slate-700">
-            {students.map((st, idx) => (
+            {students.map((st, idx) => {
+              const profileHref = `/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`;
+              return (
               <div
                 key={`srch_st_${st.id}_${st.studentId || ''}_${idx}`}
-                onClick={() => onSelectStudent(st)}
-                className="p-4 hover:bg-slate-700/50 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
+                className="p-4 hover:bg-slate-700/50 transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
               >
-                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                <a
+                  href={profileHref}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onSelectStudent(st);
+                  }}
+                  className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1 cursor-pointer"
+                >
                   <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center text-indigo-400 font-bold shrink-0 text-sm group-hover:border-indigo-500 transition">
                     {st.surname?.[0] || 'S'}{st.firstName?.[0] || 'C'}
                   </div>
@@ -336,9 +360,9 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
                       )}
                     </div>
                   </div>
-                </div>
+                </a>
 
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                   {!isStudent && !isBursar && (
                     <button
                       type="button"
@@ -351,17 +375,21 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => onSelectStudent(st)}
+                  <a
+                    href={profileHref}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      onSelectStudent(st);
+                    }}
                     className="text-xs text-slate-400 hover:text-white transition flex items-center gap-1 font-medium px-2 py-1.5 rounded-lg hover:bg-slate-700/50 cursor-pointer"
                   >
                     View Profile
                     <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition" />
-                  </button>
+                  </a>
 
                   <a
-                    href={`/?tab=student-profile&student=${encodeURIComponent(st.studentId || String(st.id))}`}
+                    href={profileHref}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="p-1.5 rounded-lg text-emerald-400 hover:text-white hover:bg-emerald-600/30 border border-emerald-500/20 hover:border-emerald-500 transition cursor-pointer"
@@ -372,6 +400,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
 
                   {!isStudent && !isBursar && (
                     <button
+                      type="button"
                       onClick={() => setEditingStudent(st)}
                       className="p-1.5 rounded-lg text-amber-400 hover:text-white hover:bg-amber-600/30 border border-amber-500/20 hover:border-amber-500 transition cursor-pointer"
                       title="Edit Student Profile (Class Teacher & Admin)"
@@ -382,6 +411,7 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
 
                   {isSuperAdmin && (
                     <button
+                      type="button"
                       onClick={(e) => promptDeleteStudent(e, st)}
                       className="p-1.5 rounded-lg text-rose-400 hover:text-white hover:bg-rose-600/30 border border-rose-500/20 hover:border-rose-500 transition cursor-pointer"
                       title="Permanently Delete Student"
@@ -391,7 +421,8 @@ export const StudentSearch: React.FC<StudentSearchProps> = ({
                   )}
                 </div>
               </div>
-            ))}
+            );
+            })}
           </div>
         )}
       </div>

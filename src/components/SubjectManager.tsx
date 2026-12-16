@@ -288,7 +288,13 @@ export const SubjectManager: React.FC = () => {
               >
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-white text-sm">{s.name}</span>
+                    <a
+                      href={`/?tab=assessment-management&sub=bank&subjectId=${encodeURIComponent(String(s.id))}`}
+                      className="font-bold text-white text-sm hover:text-emerald-300 hover:underline transition"
+                      title={`Open ${s.name} in Assessment Question Bank`}
+                    >
+                      {s.name}
+                    </a>
                     <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-indigo-950 text-indigo-300 border border-indigo-800/50">
                       {s.code}
                     </span>

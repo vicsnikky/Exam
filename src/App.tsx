@@ -22,6 +22,8 @@ import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
 import { ExecutiveComplaintsManager } from './components/ExecutiveComplaintsManager.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { PhotoUploadModal } from './components/PhotoUploadModal.tsx';
+import { AssessmentManagementHub } from './components/AssessmentManagementHub.tsx';
+import { StudentAssessmentCenter } from './components/StudentAssessmentCenter.tsx';
 import {
   fetchClassTeacherAssignments,
   uploadStaffProfilePhoto,
@@ -191,30 +193,117 @@ export default function App() {
     return getUrlSearchParams()?.get('student')?.trim() || '';
   };
 
+  const getEffectiveRole = (): string | null => {
+    if (user?.role) return user.role;
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = sessionStorage.getItem('sqams_user') || localStorage.getItem('sqams_user');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.role) return String(parsed.role);
+        }
+      }
+    } catch (_) {}
+    return null;
+  };
+
   const getInitialTab = (): string => {
     const urlTab = getUrlSearchParams()?.get('tab')?.trim();
+    const urlSub = getUrlSearchParams()?.get('sub')?.trim();
     const urlStudent = getInitialStudentParam();
+    const role = getEffectiveRole();
+
     if (urlTab) {
       if (urlTab === 'student-profile' || (urlStudent && urlTab === 'student-profile')) return 'student-profile';
+      if (urlTab === 'assessments' && urlSub === 'results' && role === 'student') return 'assessment-results';
       const allowedNonStudentTabs = [
         'super-admin', 'complaints', 'bursar-console', 'dashboard',
         'students', 'register-student', 'subjects', 'question-generator',
-        'quizzes', 'add-score', 'results', 'ss3-mock-teacher', 'take-quiz'
+        'quizzes', 'add-score', 'results', 'ss3-mock-teacher', 'take-quiz',
+        'assessment-management', 'assessments'
       ];
-      if (user?.role === 'bursar' && (urlTab === 'bursar-console' || urlTab === 'students')) return urlTab;
-      if (user?.role === 'student' && (urlTab === 'student-profile' || urlTab === 'take-quiz' || urlTab === 'ss3-mock-student')) return urlTab;
-      if (user && user.role !== 'student' && user.role !== 'bursar' && allowedNonStudentTabs.includes(urlTab)) return urlTab;
-      if (!user) return urlTab;
+      if (role === 'bursar' && (urlTab === 'bursar-console' || urlTab === 'students')) return urlTab;
+      if (
+        role === 'student' &&
+        (urlTab === 'student-profile' ||
+          urlTab === 'take-quiz' ||
+          urlTab === 'ss3-mock-student' ||
+          urlTab === 'assessments' ||
+          urlTab === 'assessment-results')
+      ) {
+        return urlTab;
+      }
+      if (role && role !== 'student' && role !== 'bursar' && allowedNonStudentTabs.includes(urlTab)) return urlTab;
+      if (!role) return urlTab;
     }
     if (urlStudent) return 'student-profile';
-    if (user?.role === 'bursar') return 'bursar-console';
-    if (user?.role === 'student') {
+    if (role === 'bursar') return 'bursar-console';
+    if (role === 'student') {
       return 'student-profile';
     }
     return 'dashboard';
   };
 
   const [activeTab, setActiveTab] = useState<string>(getInitialTab);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveTab(getInitialTab());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [user]);
+
+  useEffect(() => {
+    if (!user?.role) return;
+    const urlTab = getUrlSearchParams()?.get('tab')?.trim();
+    const urlSub = getUrlSearchParams()?.get('sub')?.trim();
+    if (user.role === 'student') {
+      if (urlTab === 'assessments' && urlSub === 'results') {
+        setActiveTab('assessment-results');
+      } else if (
+        !['student-profile', 'take-quiz', 'ss3-mock-student', 'assessments', 'assessment-results'].includes(activeTab)
+      ) {
+        setActiveTab(getInitialTab());
+      }
+    } else if (user.role === 'bursar') {
+      if (!['bursar-console', 'students', 'student-profile'].includes(activeTab)) {
+        setActiveTab(getInitialTab());
+      }
+    }
+  }, [user?.id, user?.role]);
+
+  const buildTabHref = (tab: string, extra?: Record<string, string>) => {
+    if (tab === 'assessment-results') {
+      const p = new URLSearchParams({ tab: 'assessments', sub: 'results', ...(extra || {}) });
+      return `/?${p.toString()}`;
+    }
+    const p = new URLSearchParams({ tab, ...(extra || {}) });
+    return `/?${p.toString()}`;
+  };
+
+  const navigateTab = (tab: string, extra?: Record<string, string>) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const targetUrl = buildTabHref(tab, extra);
+      window.history.pushState({}, '', targetUrl);
+    }
+  };
+
+  const handleSpaNav = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    tab: string,
+    extra?: Record<string, string>,
+    beforeNav?: () => void
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    beforeNav?.();
+    navigateTab(tab, extra);
+    setMobileMenuOpen(false);
+  };
   const [urlStudentIdent] = useState<string>(getInitialStudentParam);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(() => {
     const param = getInitialStudentParam();
@@ -281,17 +370,17 @@ export default function App() {
 
   const navigateToStudentProfile = (st: Student) => {
     setSelectedStudent(st);
-    setActiveTab('student-profile');
+    navigateTab('student-profile', { student: st.studentId || String(st.id) });
   };
 
   const navigateToAddScoreForStudent = (st: Student) => {
     setSelectedStudent(st);
-    setActiveTab('add-score');
+    navigateTab('add-score', { student: st.studentId || String(st.id) });
   };
 
   const handleSearchStudents = (query: string) => {
     setSearchInitialQuery(query);
-    setActiveTab('students');
+    navigateTab('students');
   };
 
   const renderActiveTabContent = () => {
@@ -318,7 +407,7 @@ export default function App() {
       case 'dashboard':
         return !isStudent && !isBursar ? (
           <DashboardHome
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={(tab, extra) => navigateTab(tab, extra)}
             onSelectStudent={navigateToStudentProfile}
           />
         ) : null;
@@ -403,8 +492,21 @@ export default function App() {
         return <SS3MockStudentDashboard />;
       case 'ss3-mock-teacher':
         return isTeacher || isSuperAdmin ? <SS3MockTeacherModule /> : null;
+      case 'assessment-management':
+        return isTeacher || isSuperAdmin ? <AssessmentManagementHub /> : null;
+      case 'assessments':
+      case 'assessment-results':
+        return (
+          <StudentAssessmentCenter
+            forcedSubTab={
+              activeTab === 'assessment-results' || getUrlSearchParams()?.get('sub') === 'results'
+                ? 'results'
+                : 'catalogue'
+            }
+          />
+        );
       case 'take-quiz':
-        return <StudentQuizTaker onCompleted={() => setActiveTab('student-profile')} />;
+        return <StudentQuizTaker onCompleted={() => navigateTab('student-profile')} />;
       default:
         if (isBursar) return <BursarDashboard />;
         if (isStudent) {
@@ -425,7 +527,7 @@ export default function App() {
         }
         return (
           <DashboardHome
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={(tab, extra) => navigateTab(tab, extra)}
             onSelectStudent={navigateToStudentProfile}
           />
         );
@@ -444,8 +546,9 @@ export default function App() {
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
-            <div
-              onClick={() => setActiveTab(getInitialTab())}
+            <a
+              href={buildTabHref(getInitialTab())}
+              onClick={(e) => handleSpaNav(e, getInitialTab())}
               className="flex items-center gap-3 cursor-pointer group"
             >
               <div className="h-11 w-11 rounded-xl bg-white p-1 shadow-md border border-amber-400/40 flex items-center justify-center shrink-0 group-hover:scale-105 transition">
@@ -465,10 +568,10 @@ export default function App() {
                   </span>
                 </div>
                 <span className="text-[11px] text-amber-300/90 font-medium block leading-tight">
-                  Academic Assessment & Bursary Clearance System
+                  Academic Assessment &amp; Bursary Clearance System
                 </span>
               </div>
-            </div>
+            </a>
           </div>
 
           {/* User profile & actions in navbar */}
@@ -631,47 +734,27 @@ export default function App() {
                   Bursary Governance
                 </div>
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('bursar-console')}
+                <a
+                  href={buildTabHref('bursar-console')}
+                  onClick={(e) => handleSpaNav(e, 'bursar-console')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                    activeTab === 'bursar-console' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'bursar-console' ? 'bg-rose-700 text-white shadow-md shadow-rose-950/40 border border-rose-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'bursar-console' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-rose-700 rounded-xl shadow-md shadow-rose-950/40 border border-rose-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <Lock className="w-4 h-4 shrink-0 text-amber-300" />
-                    School Fees & Result Lock
-                  </span>
-                </motion.button>
+                  <Lock className="w-4 h-4 shrink-0 text-amber-300" />
+                  <span>School Fees &amp; Result Lock</span>
+                </a>
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('students')}
+                <a
+                  href={buildTabHref('students')}
+                  onClick={(e) => handleSpaNav(e, 'students')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'students' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'students' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'students' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <Users className="w-4 h-4 shrink-0" />
-                    Students Directory
-                  </span>
-                </motion.button>
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>Students Directory</span>
+                </a>
               </>
             )}
 
@@ -680,125 +763,86 @@ export default function App() {
               <>
                 {canAccessAdminConsole && (
                   <>
-                    <motion.button
-                      whileHover={{ x: 2 }}
-                      whileTap={{ scale: 0.98 }}
-                      onClick={() => setActiveTab('super-admin')}
+                    <a
+                      href={buildTabHref('super-admin')}
+                      onClick={(e) => handleSpaNav(e, 'super-admin')}
                       className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer mb-2 ${
                         activeTab === 'super-admin'
-                          ? 'text-slate-950 font-bold'
+                          ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20'
                           : 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
                       }`}
                     >
-                      {activeTab === 'super-admin' && (
-                        <motion.div
-                          layoutId="activeSidebarIndicator"
-                          className="absolute inset-0 bg-amber-500 rounded-xl shadow-md shadow-amber-500/20 z-0"
-                          transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-3">
-                        <ShieldAlert className={`w-4 h-4 shrink-0 ${activeTab === 'super-admin' ? 'text-slate-950' : 'text-amber-400'}`} />
-                        {adminConsoleTitle}
-                      </span>
-                    </motion.button>
+                      <ShieldAlert className={`w-4 h-4 shrink-0 ${activeTab === 'super-admin' ? 'text-slate-950' : 'text-amber-400'}`} />
+                      <span>{adminConsoleTitle}</span>
+                    </a>
 
-                    {/* Super Admin, Director, Principal have full Bursary access to lock/unlock students & debtors */}
                     {hasBursarAccess && (
-                      <motion.button
-                        whileHover={{ x: 2 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => setActiveTab('bursar-console')}
+                      <a
+                        href={buildTabHref('bursar-console')}
+                        onClick={(e) => handleSpaNav(e, 'bursar-console')}
                         className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer mb-2 ${
                           activeTab === 'bursar-console'
-                            ? 'text-white'
+                            ? 'bg-rose-700 text-white shadow-md shadow-rose-950/40 border border-rose-600/40'
                             : 'bg-rose-950/40 text-rose-300 border border-rose-500/30 hover:bg-rose-950/70'
                         }`}
                       >
-                        {activeTab === 'bursar-console' && (
-                          <motion.div
-                            layoutId="activeSidebarIndicator"
-                            className="absolute inset-0 bg-rose-700 rounded-xl shadow-md shadow-rose-950/40 border border-rose-600/40 z-0"
-                            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                          />
-                        )}
-                        <span className="relative z-10 flex items-center gap-3">
-                          <CreditCard className="w-4 h-4 shrink-0 text-rose-400" />
-                          Bursary Fees & Lock
-                        </span>
-                      </motion.button>
+                        <CreditCard className="w-4 h-4 shrink-0 text-rose-400" />
+                        <span>Bursary Fees &amp; Lock</span>
+                      </a>
                     )}
 
-                    {/* Complaints Box (Victor Alo Super Admin, Director, Principal) */}
                     {isExecutive && (
-                      <motion.button
-                        whileHover={{ x: 2 }}
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => setActiveTab('complaints')}
+                      <a
+                        href={buildTabHref('complaints')}
+                        onClick={(e) => handleSpaNav(e, 'complaints')}
                         className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer mb-2 ${
                           activeTab === 'complaints'
-                            ? 'text-slate-950 font-bold'
+                            ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20'
                             : 'bg-amber-950/40 text-amber-300 border border-amber-500/30 hover:bg-amber-950/70'
                         }`}
                       >
-                        {activeTab === 'complaints' && (
-                          <motion.div
-                            layoutId="activeSidebarIndicator"
-                            className="absolute inset-0 bg-amber-500 rounded-xl shadow-md shadow-amber-500/20 z-0"
-                            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                          />
-                        )}
-                        <span className="relative z-10 flex items-center gap-3">
-                          <MessageSquareWarning className={`w-4 h-4 shrink-0 ${activeTab === 'complaints' ? 'text-slate-950' : 'text-amber-400'}`} />
-                          Complaints Box
-                        </span>
-                      </motion.button>
+                        <MessageSquareWarning className={`w-4 h-4 shrink-0 ${activeTab === 'complaints' ? 'text-slate-950' : 'text-amber-400'}`} />
+                        <span>Complaints Box</span>
+                      </a>
                     )}
                   </>
                 )}
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('dashboard')}
+                <a
+                  href={buildTabHref('dashboard')}
+                  onClick={(e) => handleSpaNav(e, 'dashboard')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'dashboard' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'dashboard' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'dashboard' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <LayoutDashboard className="w-4 h-4 shrink-0" />
-                    Dashboard
-                  </span>
-                </motion.button>
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
+                  <span>Dashboard</span>
+                </a>
+
+                <a
+                  href={buildTabHref('assessment-management')}
+                  onClick={(e) => handleSpaNav(e, 'assessment-management')}
+                  className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'assessment-management'
+                      ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40'
+                      : 'text-emerald-300 hover:text-white hover:bg-slate-700/40'
+                  }`}
+                >
+                  <FileCheck2 className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>Assessment Management</span>
+                </a>
 
                 <div className="flex items-center gap-1 group">
-                  <motion.button
-                    whileHover={{ x: 2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => setActiveTab('students')}
+                  <a
+                    href={buildTabHref('students')}
+                    onClick={(e) => handleSpaNav(e, 'students')}
                     className={`flex-1 relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeTab === 'students' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                      activeTab === 'students' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                     }`}
                   >
-                    {activeTab === 'students' && (
-                      <motion.div
-                        layoutId="activeSidebarIndicator"
-                        className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                      />
-                    )}
-                    <span className="relative z-10 flex items-center gap-3">
-                      <Users className="w-4 h-4 shrink-0" />
-                      Students Directory
-                    </span>
-                  </motion.button>
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>Students Directory</span>
+                  </a>
                   <a
                     href="/?tab=students"
                     target="_blank"
@@ -811,134 +855,74 @@ export default function App() {
                 </div>
 
                 {canRegisterStudent && (
-                  <motion.button
-                    whileHover={{ x: 2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => setActiveTab('register-student')}
+                  <a
+                    href={buildTabHref('register-student')}
+                    onClick={(e) => handleSpaNav(e, 'register-student')}
                     className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeTab === 'register-student' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                      activeTab === 'register-student' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                     }`}
                   >
-                    {activeTab === 'register-student' && (
-                      <motion.div
-                        layoutId="activeSidebarIndicator"
-                        className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                      />
-                    )}
-                    <span className="relative z-10 flex items-center gap-3">
-                      <UserPlus className="w-4 h-4 shrink-0 text-amber-400" />
-                      Register Student
-                    </span>
-                  </motion.button>
+                    <UserPlus className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>Register Student</span>
+                  </a>
                 )}
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('subjects')}
+                <a
+                  href={buildTabHref('subjects')}
+                  onClick={(e) => handleSpaNav(e, 'subjects')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'subjects' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'subjects' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'subjects' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <BookOpen className="w-4 h-4 shrink-0" />
-                    Subjects Management
-                  </span>
-                </motion.button>
+                  <BookOpen className="w-4 h-4 shrink-0" />
+                  <span>Subjects Management</span>
+                </a>
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('question-generator')}
+                <a
+                  href={buildTabHref('question-generator')}
+                  onClick={(e) => handleSpaNav(e, 'question-generator')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'question-generator' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'question-generator' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'question-generator' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <PenTool className="w-4 h-4 shrink-0 text-amber-400" />
-                    Create Questions & Bank
-                  </span>
-                </motion.button>
+                  <PenTool className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>Create Questions &amp; Bank</span>
+                </a>
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('quizzes')}
+                <a
+                  href={buildTabHref('quizzes')}
+                  onClick={(e) => handleSpaNav(e, 'quizzes')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'quizzes' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'quizzes' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'quizzes' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <Layers className="w-4 h-4 shrink-0" />
-                    Quiz / Test Builder
-                  </span>
-                </motion.button>
+                  <Layers className="w-4 h-4 shrink-0" />
+                  <span>Quiz / Test Builder</span>
+                </a>
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('add-score')}
+                <a
+                  href={buildTabHref('add-score')}
+                  onClick={(e) => handleSpaNav(e, 'add-score')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'add-score' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'add-score' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'add-score' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    Add Student Score
-                  </span>
-                </motion.button>
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                  <span>Add Student Score</span>
+                </a>
 
                 {canAccessBroadsheet && (
                   <div className="flex items-center gap-1 group">
-                    <motion.button
-                      whileHover={{ x: 2 }}
-                      whileTap={{ scale: 0.98 }}
-                      onClick={() => setActiveTab('results')}
+                    <a
+                      href={buildTabHref('results')}
+                      onClick={(e) => handleSpaNav(e, 'results')}
                       className={`flex-1 relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                        activeTab === 'results' ? 'text-white' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
+                        activeTab === 'results' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-slate-300 hover:text-white hover:bg-slate-700/40'
                       }`}
                     >
-                      {activeTab === 'results' && (
-                        <motion.div
-                          layoutId="activeSidebarIndicator"
-                          className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                          transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                        />
-                      )}
-                      <span className="relative z-10 flex items-center gap-3 text-left">
-                        <FileText className="w-4 h-4 shrink-0" />
-                        <span>Class Broadsheet &amp; Results {effectiveAssignedClass ? `(${effectiveAssignedClass})` : ''}</span>
-                      </span>
-                    </motion.button>
+                      <FileText className="w-4 h-4 shrink-0" />
+                      <span>Class Broadsheet &amp; Results {effectiveAssignedClass ? `(${effectiveAssignedClass})` : ''}</span>
+                    </a>
                     <a
                       href="/?tab=results"
                       target="_blank"
@@ -951,106 +935,80 @@ export default function App() {
                   </div>
                 )}
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('ss3-mock-teacher')}
+                <a
+                  href={buildTabHref('ss3-mock-teacher')}
+                  onClick={(e) => handleSpaNav(e, 'ss3-mock-teacher')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'ss3-mock-teacher' ? 'text-white' : 'text-amber-300/90 hover:text-white hover:bg-slate-700/40'
+                    activeTab === 'ss3-mock-teacher' ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40' : 'text-amber-300/90 hover:text-white hover:bg-slate-700/40'
                   }`}
                 >
-                  {activeTab === 'ss3-mock-teacher' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <Award className="w-4 h-4 shrink-0 text-amber-400" />
-                    SS3 Weekly Mock Module
-                  </span>
-                </motion.button>
+                  <Award className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>SS3 Weekly Mock Module</span>
+                </a>
 
                 <div className="pt-2 border-t border-slate-700/60 my-1" />
 
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('take-quiz')}
+                <a
+                  href={buildTabHref('assessments')}
+                  onClick={(e) => handleSpaNav(e, 'assessments')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                    activeTab === 'take-quiz'
-                      ? 'text-slate-950 font-bold'
+                    activeTab === 'assessments'
+                      ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20'
                       : 'text-amber-300/80 hover:bg-amber-500/10 hover:text-amber-300'
                   }`}
                 >
-                  {activeTab === 'take-quiz' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicator"
-                      className="absolute inset-0 bg-amber-500 rounded-xl shadow-md shadow-amber-500/20 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <FileCheck2 className={`w-4 h-4 shrink-0 ${activeTab === 'take-quiz' ? 'text-slate-950' : 'text-amber-400'}`} />
-                    Student Exam Simulator
-                  </span>
-                </motion.button>
+                  <FileCheck2 className={`w-4 h-4 shrink-0 ${activeTab === 'assessments' ? 'text-slate-950' : 'text-amber-400'}`} />
+                  <span>Student Exam Simulator</span>
+                </a>
               </>
             )}
 
             {/* 3. STUDENT NAVIGATION (MOCK MODULE RESTRICTED TO ADMINS) */}
             {isStudent && (
               <>
-                <motion.button
-                  whileHover={{ x: 2 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab('take-quiz')}
+                <a
+                  href={buildTabHref('assessments')}
+                  onClick={(e) => handleSpaNav(e, 'assessments')}
                   className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'take-quiz'
-                      ? 'text-white'
+                    activeTab === 'assessments'
+                      ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40'
                       : 'text-slate-300 hover:bg-slate-700/50 hover:text-white'
                   }`}
                 >
-                  {activeTab === 'take-quiz' && (
-                    <motion.div
-                      layoutId="activeSidebarIndicatorStudent"
-                      className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center gap-3">
-                    <FileCheck2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                    Take Assigned Quizzes
-                  </span>
-                </motion.button>
+                  <FileCheck2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <span>Online Assessments &amp; Exams</span>
+                </a>
+
+                <a
+                  href={buildTabHref('assessment-results')}
+                  onClick={(e) => handleSpaNav(e, 'assessment-results')}
+                  className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'assessment-results'
+                      ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40'
+                      : 'text-slate-300 hover:bg-slate-700/50 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>Assessment Results &amp; Analytics</span>
+                </a>
 
                 <div className="flex items-center gap-1 group">
-                  <motion.button
-                    whileHover={{ x: 2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => {
-                      setSelectedStudent((user as any).studentProfile || (isStudent ? (user as any) : null));
-                      setActiveTab('student-profile');
-                    }}
+                  <a
+                    href={buildTabHref('student-profile')}
+                    onClick={(e) =>
+                      handleSpaNav(e, 'student-profile', undefined, () =>
+                        setSelectedStudent((user as any).studentProfile || (isStudent ? (user as any) : null))
+                      )
+                    }
                     className={`flex-1 relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                       activeTab === 'student-profile'
-                        ? 'text-white'
+                        ? 'bg-emerald-700 text-white shadow-md shadow-emerald-900/40 border border-emerald-600/40'
                         : 'text-slate-300 hover:bg-slate-700/50 hover:text-white'
                     }`}
                   >
-                    {activeTab === 'student-profile' && (
-                      <motion.div
-                        layoutId="activeSidebarIndicatorStudent"
-                        className="absolute inset-0 bg-emerald-700 rounded-xl shadow-md shadow-emerald-900/40 border border-emerald-600/40 z-0"
-                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                      />
-                    )}
-                    <span className="relative z-10 flex items-center gap-3">
-                      <Award className="w-4 h-4 shrink-0 text-emerald-400" />
-                      My Academic Record & Transcript
-                    </span>
-                  </motion.button>
+                    <Award className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span>My Academic Record &amp; Transcript</span>
+                  </a>
                   <a
                     href="/?tab=student-profile"
                     target="_blank"
@@ -1063,28 +1021,18 @@ export default function App() {
                 </div>
 
                 {isSS3Student && (
-                  <motion.button
-                    whileHover={{ x: 2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => setActiveTab('ss3-mock-student')}
+                  <a
+                    href={buildTabHref('ss3-mock-student')}
+                    onClick={(e) => handleSpaNav(e, 'ss3-mock-student')}
                     className={`w-full relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                       activeTab === 'ss3-mock-student'
-                        ? 'text-white'
+                        ? 'bg-amber-600 text-white shadow-md shadow-amber-950/40 border border-amber-500/40'
                         : 'text-amber-300 hover:bg-slate-700/50 hover:text-white'
                     }`}
                   >
-                    {activeTab === 'ss3-mock-student' && (
-                      <motion.div
-                        layoutId="activeSidebarIndicatorStudent"
-                        className="absolute inset-0 bg-amber-600 rounded-xl shadow-md shadow-amber-950/40 border border-amber-500/40 z-0"
-                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                      />
-                    )}
-                    <span className="relative z-10 flex items-center gap-3">
-                      <Award className="w-4 h-4 shrink-0 text-amber-400" />
-                      JAMB Mock Results (/400)
-                    </span>
-                  </motion.button>
+                    <Award className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>JAMB Mock Results (/400)</span>
+                  </a>
                 )}
               </>
             )}
@@ -1119,185 +1067,217 @@ export default function App() {
 
                 {isBursar && (
                   <>
-                    <button
-                      onClick={() => { setActiveTab('bursar-console'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
+                    <a
+                      href={buildTabHref('bursar-console')}
+                      onClick={(e) => handleSpaNav(e, 'bursar-console')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
                         activeTab === 'bursar-console' ? 'bg-rose-700 text-white border-rose-500' : 'bg-slate-900 text-rose-300 border-slate-700'
                       }`}
                     >
-                      Bursary Fees & Result Lock
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('students'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                      Bursary Fees &amp; Result Lock
+                    </a>
+                    <a
+                      href={buildTabHref('students')}
+                      onClick={(e) => handleSpaNav(e, 'students')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'students' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Students Directory
-                    </button>
+                    </a>
                   </>
                 )}
 
                 {!isStudent && !isBursar && (
                   <>
                     {canAccessAdminConsole && (
-                      <button
-                        onClick={() => { setActiveTab('super-admin'); setMobileMenuOpen(false); }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
+                      <a
+                        href={buildTabHref('super-admin')}
+                        onClick={(e) => handleSpaNav(e, 'super-admin')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
                           activeTab === 'super-admin'
                             ? 'bg-amber-500 text-slate-950 border-amber-400'
                             : 'bg-purple-950/60 text-purple-300 border-purple-800'
                         }`}
                       >
                         {adminConsoleTitle}
-                      </button>
+                      </a>
                     )}
                     {hasBursarAccess && (
-                      <button
-                        onClick={() => { setActiveTab('bursar-console'); setMobileMenuOpen(false); }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
+                      <a
+                        href={buildTabHref('bursar-console')}
+                        onClick={(e) => handleSpaNav(e, 'bursar-console')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
                           activeTab === 'bursar-console'
                             ? 'bg-rose-700 text-white border-rose-500'
                             : 'bg-rose-950/60 text-rose-300 border-rose-800'
                         }`}
                       >
-                        Bursary Fees & Lock
-                      </button>
+                        Bursary Fees &amp; Lock
+                      </a>
                     )}
                     {isExecutive && (
-                      <button
-                        onClick={() => { setActiveTab('complaints'); setMobileMenuOpen(false); }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
+                      <a
+                        href={buildTabHref('complaints')}
+                        onClick={(e) => handleSpaNav(e, 'complaints')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg font-bold border transition ${
                           activeTab === 'complaints'
                             ? 'bg-amber-500 text-slate-950 border-amber-400'
                             : 'bg-amber-950/60 text-amber-300 border-amber-800'
                         }`}
                       >
                         Complaints Box
-                      </button>
+                      </a>
                     )}
-                    <button
-                      onClick={() => { setActiveTab('dashboard'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    <a
+                      href={buildTabHref('dashboard')}
+                      onClick={(e) => handleSpaNav(e, 'dashboard')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'dashboard' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Dashboard
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('students'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    </a>
+                    <a
+                      href={buildTabHref('assessment-management')}
+                      onClick={(e) => handleSpaNav(e, 'assessment-management')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                        activeTab === 'assessment-management' ? 'bg-emerald-700 text-white font-semibold' : 'text-emerald-300 hover:bg-slate-700 font-semibold'
+                      }`}
+                    >
+                      Assessment Management
+                    </a>
+                    <a
+                      href={buildTabHref('students')}
+                      onClick={(e) => handleSpaNav(e, 'students')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'students' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Students Directory
-                    </button>
+                    </a>
                     {canRegisterStudent && (
-                      <button
-                        onClick={() => { setActiveTab('register-student'); setMobileMenuOpen(false); }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                      <a
+                        href={buildTabHref('register-student')}
+                        onClick={(e) => handleSpaNav(e, 'register-student')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                           activeTab === 'register-student' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                         }`}
                       >
                         Register Student
-                      </button>
+                      </a>
                     )}
-                    <button
-                      onClick={() => { setActiveTab('subjects'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    <a
+                      href={buildTabHref('subjects')}
+                      onClick={(e) => handleSpaNav(e, 'subjects')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'subjects' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Subjects Management
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('question-generator'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    </a>
+                    <a
+                      href={buildTabHref('question-generator')}
+                      onClick={(e) => handleSpaNav(e, 'question-generator')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'question-generator' ? 'bg-emerald-700 text-white font-semibold' : 'text-amber-300 hover:bg-slate-700 font-semibold'
                       }`}
                     >
-                      Create Questions & Bank
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('quizzes'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                      Create Questions &amp; Bank
+                    </a>
+                    <a
+                      href={buildTabHref('quizzes')}
+                      onClick={(e) => handleSpaNav(e, 'quizzes')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'quizzes' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Quiz / Test Builder
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('add-score'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    </a>
+                    <a
+                      href={buildTabHref('add-score')}
+                      onClick={(e) => handleSpaNav(e, 'add-score')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'add-score' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
                       Add Student Score
-                    </button>
+                    </a>
                     {canAccessBroadsheet && (
-                      <button
-                        onClick={() => { setActiveTab('results'); setMobileMenuOpen(false); }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                      <a
+                        href={buildTabHref('results')}
+                        onClick={(e) => handleSpaNav(e, 'results')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                           activeTab === 'results' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                         }`}
                       >
-                        Class Broadsheet & Results {effectiveAssignedClass ? `(${effectiveAssignedClass})` : ''}
-                      </button>
+                        Class Broadsheet &amp; Results {effectiveAssignedClass ? `(${effectiveAssignedClass})` : ''}
+                      </a>
                     )}
-
-                    <button
-                      onClick={() => { setActiveTab('ss3-mock-teacher'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                    <a
+                      href={buildTabHref('ss3-mock-teacher')}
+                      onClick={(e) => handleSpaNav(e, 'ss3-mock-teacher')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'ss3-mock-teacher' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-amber-300 hover:bg-slate-700 font-semibold'
                       }`}
                     >
                       SS3 Weekly Mock Module
-                    </button>
-                    <button
-                      onClick={() => { setActiveTab('take-quiz'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
-                        activeTab === 'take-quiz' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-emerald-400 hover:bg-slate-700 font-semibold'
+                    </a>
+                    <a
+                      href={buildTabHref('assessments')}
+                      onClick={(e) => handleSpaNav(e, 'assessments')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                        activeTab === 'assessments' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-emerald-400 hover:bg-slate-700 font-semibold'
                       }`}
                     >
                       Student Exam Simulator
-                    </button>
+                    </a>
                   </>
                 )}
 
                 {isStudent && (
                   <>
-                    <button
-                      onClick={() => { setActiveTab('take-quiz'); setMobileMenuOpen(false); }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
-                        activeTab === 'take-quiz' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
+                    <a
+                      href={buildTabHref('assessments')}
+                      onClick={(e) => handleSpaNav(e, 'assessments')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                        activeTab === 'assessments' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
-                      Take Assigned Quizzes
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectedStudent((user as any).studentProfile || (isStudent ? (user as any) : null));
-                        setActiveTab('student-profile');
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                      Online Assessments &amp; Exams
+                    </a>
+                    <a
+                      href={buildTabHref('assessment-results')}
+                      onClick={(e) => handleSpaNav(e, 'assessment-results')}
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
+                        activeTab === 'assessment-results' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Assessment Results &amp; Analytics
+                    </a>
+                    <a
+                      href={buildTabHref('student-profile')}
+                      onClick={(e) =>
+                        handleSpaNav(e, 'student-profile', undefined, () =>
+                          setSelectedStudent((user as any).studentProfile || (isStudent ? (user as any) : null))
+                        )
+                      }
+                      className={`block w-full text-left px-3 py-2 text-xs rounded-lg transition ${
                         activeTab === 'student-profile' ? 'bg-emerald-700 text-white font-semibold' : 'text-slate-300 hover:bg-slate-700'
                       }`}
                     >
-                      My Academic Record & Transcript
-                    </button>
+                      My Academic Record &amp; Transcript
+                    </a>
                     {isSS3Student && (
-                      <button
-                        onClick={() => {
-                          setActiveTab('ss3-mock-student');
-                          setMobileMenuOpen(false);
-                        }}
-                        className={`w-full text-left px-3 py-2 text-xs rounded-lg font-semibold border transition ${
+                      <a
+                        href={buildTabHref('ss3-mock-student')}
+                        onClick={(e) => handleSpaNav(e, 'ss3-mock-student')}
+                        className={`block w-full text-left px-3 py-2 text-xs rounded-lg font-semibold border transition ${
                           activeTab === 'ss3-mock-student' ? 'bg-amber-600 text-white border-amber-500' : 'text-amber-300 border-amber-500/30 hover:bg-slate-700'
                         }`}
                       >
                         JAMB Mock Results (/400)
-                      </button>
+                      </a>
                     )}
                   </>
                 )}
