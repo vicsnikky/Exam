@@ -19,8 +19,19 @@ import bcrypt from 'bcryptjs';
 
 export async function seedDatabase() {
   try {
-    // 1. Check or seed School
+    // Fast-path check: skip redundant bcrypt hashing & cleanup loops on already-seeded serverless containers
     const existingSchools = await db.select().from(schools).limit(1);
+    if (existingSchools.length > 0) {
+      const [superAdminExists, subCount] = await Promise.all([
+        db.select({ id: users.id }).from(users).where(eq(users.email, 'victoralo1862@gmail.com')).limit(1),
+        db.select({ id: subjects.id }).from(subjects).limit(19),
+      ]);
+      if (superAdminExists.length > 0 && subCount.length >= 19) {
+        return;
+      }
+    }
+
+    // 1. Check or seed School
     let schoolId = 1;
     if (existingSchools.length === 0) {
       const [newSchool] = await db.insert(schools).values({

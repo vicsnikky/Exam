@@ -1,6 +1,36 @@
 import { Pool } from 'pg';
 
 export async function ensureTablesExist(pool: Pool) {
+  try {
+    const fastCheck = await pool.query(`
+      SELECT
+        to_regclass('public.assessment_categories') IS NOT NULL AS has_cats,
+        to_regclass('public.question_bank_items') IS NOT NULL AS has_qbank,
+        to_regclass('public.uploaded_assessment_docs') IS NOT NULL AS has_docs,
+        to_regclass('public.online_assessments') IS NOT NULL AS has_ass,
+        to_regclass('public.assessment_question_snapshots') IS NOT NULL AS has_snaps,
+        to_regclass('public.online_assessment_attempts') IS NOT NULL AS has_atts,
+        to_regclass('public.online_assessment_responses') IS NOT NULL AS has_resps,
+        to_regclass('public.student_comments') IS NOT NULL AS has_comments
+    `);
+    const row = fastCheck.rows[0];
+    if (
+      row?.has_cats &&
+      row?.has_qbank &&
+      row?.has_docs &&
+      row?.has_ass &&
+      row?.has_snaps &&
+      row?.has_atts &&
+      row?.has_resps &&
+      row?.has_comments
+    ) {
+      const catCount = await pool.query('SELECT count(*)::int AS cnt FROM assessment_categories');
+      if ((catCount.rows[0]?.cnt || 0) >= 7) {
+        return;
+      }
+    }
+  } catch (_) {}
+
   const ddl = `
     CREATE TABLE IF NOT EXISTS schools (
       id SERIAL PRIMARY KEY,

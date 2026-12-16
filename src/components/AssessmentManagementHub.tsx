@@ -223,7 +223,7 @@ export const AssessmentManagementHub: React.FC = () => {
     switchSubTab(tab, extra);
   };
 
-  const safeParseResponse = async (res: Response) => {
+  const safeParseResponse = async (res: Response, allowStatuses: number[] = []) => {
     const raw = await res.text();
     let parsed: any = null;
     if (raw) {
@@ -237,7 +237,7 @@ export const AssessmentManagementHub: React.FC = () => {
         );
       }
     }
-    if (!res.ok) {
+    if (!res.ok && !allowStatuses.includes(res.status)) {
       throw new Error(parsed?.error || parsed?.message || `Request failed (${res.status})`);
     }
     return parsed || {};
@@ -397,8 +397,7 @@ export const AssessmentManagementHub: React.FC = () => {
   const openAssessmentInBuilder = async (id: number) => {
     try {
       const res = await fetch(`/api/assessment-module/assessments/${id}`, { headers: authHeaders });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load assessment');
+      const data = await safeParseResponse(res);
       const a = data.assessment;
       setEditingAssessmentId(a.id);
       setTitle(a.title);
@@ -439,8 +438,7 @@ export const AssessmentManagementHub: React.FC = () => {
         headers: authHeaders,
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Document extraction failed');
+      const data = await safeParseResponse(res);
 
       setSourceDocId(data.docId || null);
       if (Array.isArray(data.extractedImages)) {
@@ -572,10 +570,12 @@ export const AssessmentManagementHub: React.FC = () => {
 
     setSavingAssessment(true);
     try {
+      const selectedSub = subjects.find((s) => Number(s.id) === Number(subjectId));
       const payload = {
         title: title.trim(),
         categoryId: Number(categoryId),
         subjectId: Number(subjectId),
+        subjectName: selectedSub?.name || '',
         targetClass,
         session,
         term,
@@ -605,8 +605,7 @@ export const AssessmentManagementHub: React.FC = () => {
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save assessment');
+      const data = await safeParseResponse(res);
 
       const savedId = editingAssessmentId || data.assessment?.id;
       setEditingAssessmentId(savedId);
@@ -618,7 +617,7 @@ export const AssessmentManagementHub: React.FC = () => {
           headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({ status: 'published', confirmNeedsReviewOverride: flagged === 0 }),
         });
-        const pubData = await pubRes.json();
+        const pubData = await safeParseResponse(pubRes, [409]);
         if (!pubRes.ok) {
           showToast('error', pubData.error || 'Saved as Draft. Resolve flagged questions before publishing.');
         } else {
@@ -645,14 +644,13 @@ export const AssessmentManagementHub: React.FC = () => {
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ status: newStatus }),
       });
-      let data = await res.json();
+      let data = await safeParseResponse(res, [409]);
       if (res.status === 409 && newStatus === 'published') {
         // Explicit administrator review confirmation if flagged questions exist
         showToast('error', data.error);
         openAssessmentInBuilder(ass.id);
         return;
       }
-      if (!res.ok) throw new Error(data.error || 'Failed to update status');
       showToast('success', `"${ass.title}" updated to ${newStatus}.`);
       loadCoreData();
     } catch (e: any) {
@@ -674,8 +672,7 @@ export const AssessmentManagementHub: React.FC = () => {
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ name: newCatName.trim(), description: newCatDesc.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save category');
+      const data = await safeParseResponse(res);
       showToast('success', editingCat ? 'Category updated.' : 'Category created.');
       setNewCatName('');
       setNewCatDesc('');
@@ -693,8 +690,7 @@ export const AssessmentManagementHub: React.FC = () => {
         method: 'DELETE',
         headers: authHeaders,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Cannot delete category');
+      await safeParseResponse(res);
       showToast('success', `Deleted category "${cat.name}".`);
       loadCoreData();
     } catch (e: any) {
@@ -711,13 +707,13 @@ export const AssessmentManagementHub: React.FC = () => {
       const url = isEdit
         ? `/api/assessment-module/question-bank/${editingBankItem.id}`
         : '/api/assessment-module/question-bank';
+      const bankSub = subjects.find((s) => Number(s.id) === Number(editingBankItem.subjectId));
       const res = await fetch(url, {
         method: isEdit ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify(editingBankItem),
+        body: JSON.stringify({ ...editingBankItem, subjectName: bankSub?.name || '' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save Question Bank item');
+      await safeParseResponse(res);
       showToast('success', isEdit ? 'Question Bank item updated (historical assessments untouched).' : 'Question added to Centralised Bank.');
       setEditingBankItem(null);
       loadBankQuestions();
@@ -732,7 +728,7 @@ export const AssessmentManagementHub: React.FC = () => {
         method: 'DELETE',
         headers: authHeaders,
       });
-      if (!res.ok) throw new Error('Failed to delete question');
+      await safeParseResponse(res);
       showToast('success', 'Removed question from bank.');
       loadBankQuestions();
     } catch (e: any) {
@@ -744,8 +740,7 @@ export const AssessmentManagementHub: React.FC = () => {
   const openGradingModal = async (attemptId: number) => {
     try {
       const res = await fetch(`/api/assessment-module/attempts/${attemptId}/details`, { headers: authHeaders });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load attempt');
+      const data = await safeParseResponse(res);
       setGradingModalAttempt(data);
       setGradingItems(data.items || []);
       setGradingFeedback(data.attempt?.teacherFeedback || '');
@@ -775,8 +770,7 @@ export const AssessmentManagementHub: React.FC = () => {
           publishToStudent,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save grades');
+      await safeParseResponse(res);
       showToast('success', 'Grades and feedback saved cleanly.');
       setGradingModalAttempt(null);
       loadResults();

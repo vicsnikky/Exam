@@ -44,10 +44,12 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('Unhandled process unhandledRejection (handled gracefully):', reason);
 });
 
-const __filename =
-  typeof import.meta !== 'undefined' && import.meta.url
-    ? fileURLToPath(import.meta.url)
-    : path.resolve(process.cwd(), 'server.ts');
+let __filename = path.resolve(process.cwd(), 'server.ts');
+try {
+  if (typeof import.meta !== 'undefined' && import.meta?.url) {
+    __filename = fileURLToPath(import.meta.url);
+  }
+} catch (_) {}
 const __dirname = path.dirname(__filename);
 
 const app = express();
@@ -6653,7 +6655,8 @@ app.use((err: any, req: any, res: any, next: any) => {
 // ----------------------------------------------------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',

@@ -1,7 +1,18 @@
-import app, { ensureDbReady } from '../server.ts';
+let serverPromise: Promise<{ default: any; ensureDbReady: () => Promise<void> }> | null = null;
+
+async function getServer() {
+  if (!serverPromise) {
+    serverPromise = import('../server.ts').catch((err) => {
+      serverPromise = null;
+      throw err;
+    });
+  }
+  return serverPromise;
+}
 
 export default async function handler(req: any, res: any) {
   try {
+    const { default: app, ensureDbReady } = await getServer();
     await ensureDbReady();
     return await new Promise<void>((resolve, reject) => {
       let settled = false;

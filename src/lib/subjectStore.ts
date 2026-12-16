@@ -143,6 +143,10 @@ export async function fetchAllSubjectsUnified(token?: string | null): Promise<Su
     if (!s || !s.name) return;
     const cleanName = s.name.trim().toLowerCase();
     const numericId = Number(s.id);
+    const prevByName = subjectMapByName.get(cleanName);
+    if (prevByName && Number(prevByName.id) !== numericId) {
+      subjectMapById.delete(Number(prevByName.id));
+    }
     if (!isNaN(numericId) && numericId > 0) {
       subjectMapById.set(numericId, s);
     }

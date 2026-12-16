@@ -214,8 +214,7 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ assessmentId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not launch assessment');
+      const data = await safeParseResponse(res);
 
       // Merge server saved answers with localStorage recovery cache (if newer/missing on server)
       const localKey = `fis_exam_draft_${data.attempt.id}`;
@@ -298,8 +297,7 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ answers: answersRef.current }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Submission failed');
+      const data = await safeParseResponse(res);
 
       try {
         localStorage.removeItem(`fis_exam_draft_${current.attempt.id}`);
@@ -325,8 +323,7 @@ export const StudentAssessmentCenter: React.FC<StudentAssessmentCenterProps> = (
       const res = await fetch(`/api/assessment-module/attempts/${attemptId}/details`, {
         headers: authHeaders,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unable to load review');
+      const data = await safeParseResponse(res);
       setReviewModalData(data);
     } catch (e: any) {
       setExamError(e.message);

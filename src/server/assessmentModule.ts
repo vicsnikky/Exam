@@ -134,6 +134,42 @@ async function resolveStudentForRequest(req: AuthRequest) {
   return null;
 }
 
+async function resolveValidSubjectId(subjectIdInput: any, subjectNameFallback?: string): Promise<number | null> {
+  const num = Number(subjectIdInput);
+  if (!isNaN(num) && num > 0) {
+    const found = await db.select({ id: subjects.id }).from(subjects).where(eq(subjects.id, num)).limit(1);
+    if (found.length > 0) return found[0].id;
+  }
+  // Fallback if client passed stale baseline stub ID (e.g. ICT id=7 -> DB ICT id=48)
+  if (subjectNameFallback && String(subjectNameFallback).trim()) {
+    const allSubs = await db.select({ id: subjects.id, name: subjects.name, code: subjects.code }).from(subjects);
+    const target = String(subjectNameFallback).trim().toLowerCase();
+    const matched = allSubs.find(
+      (s) => s.name.trim().toLowerCase() === target || s.code.trim().toLowerCase() === target
+    );
+    if (matched) return matched.id;
+  }
+  if (num === 7) {
+    const allSubs = await db.select({ id: subjects.id, code: subjects.code }).from(subjects);
+    const ict = allSubs.find((s) => s.code.toUpperCase() === 'ICT');
+    if (ict) return ict.id;
+  }
+  return null;
+}
+
+async function resolveValidCategoryId(categoryIdInput: any): Promise<number | null> {
+  const num = Number(categoryIdInput);
+  if (!isNaN(num) && num > 0) {
+    const found = await db
+      .select({ id: assessmentCategories.id })
+      .from(assessmentCategories)
+      .where(eq(assessmentCategories.id, num))
+      .limit(1);
+    if (found.length > 0) return found[0].id;
+  }
+  return null;
+}
+
 // ====================================================
 // DETERMINISTIC HEURISTIC PARSER FALLBACK (for DOCX/TXT)
 // ====================================================
@@ -702,6 +738,10 @@ Rules:
       if (!usedAi && rawExtractedText.trim()) {
         extractedQuestions = heuristicExtractQuestions(rawExtractedText, extractedImages);
         extractionNotes = 'Extracted using structured text & numbering parser. Please review all items before approval.';
+      } else if (!usedAi && (isPdf || isImage) && !rawExtractedText.trim() && !process.env.GEMINI_API_KEY) {
+        return res.status(422).json({
+          error: `PDF and scanned image OCR extraction requires GEMINI_API_KEY to be configured on the server. Please upload a .docx or .txt file, or configure GEMINI_API_KEY in your environment variables.`,
+        });
       }
 
       const lowConfidenceCount = extractedQuestions.filter((q) => q.needsReview || q.extractionConfidence === 'low').length;
@@ -826,10 +866,14 @@ router.post('/question-bank', authenticate, async (req: AuthRequest, res) => {
     const inserted = [];
     for (const q of itemsPayload) {
       if (!q.questionText || !q.subjectId) continue;
+      const validSubId = await resolveValidSubjectId(q.subjectId, q.subjectName);
+      if (!validSubId) {
+        return res.status(400).json({ error: `Invalid or unknown Subject ID (${q.subjectId}). Please reload subjects and try again.` });
+      }
       const [row] = await db
         .insert(questionBankItems)
         .values({
-          subjectId: Number(q.subjectId),
+          subjectId: validSubId,
           classLevel: q.classLevel || 'All',
           topic: q.topic ? String(q.topic).trim() : 'General',
           difficulty: q.difficulty || 'Medium',
@@ -1126,6 +1170,15 @@ router.post('/assessments', authenticate, async (req: AuthRequest, res) => {
       });
     }
 
+    const validCategoryId = await resolveValidCategoryId(categoryId);
+    if (!validCategoryId) {
+      return res.status(400).json({ error: 'Selected assessment category does not exist. Please refresh categories.' });
+    }
+    const validSubjectId = await resolveValidSubjectId(subjectId, req.body.subjectName);
+    if (!validSubjectId) {
+      return res.status(400).json({ error: `Selected subject (ID ${subjectId}) does not exist in database. Please refresh subjects.` });
+    }
+
     const creatorName = `${req.appUser?.firstName || ''} ${req.appUser?.lastName || ''}`.trim() || req.appUser?.email || 'Admin';
 
     const result = await db.transaction(async (tx) => {
@@ -1133,8 +1186,8 @@ router.post('/assessments', authenticate, async (req: AuthRequest, res) => {
         .insert(onlineAssessments)
         .values({
           title: String(title).trim(),
-          categoryId: Number(categoryId),
-          subjectId: Number(subjectId),
+          categoryId: validCategoryId,
+          subjectId: validSubjectId,
           targetClass: String(targetClass).trim(),
           session: session || '2026/2027',
           term: term || 'First Term',
@@ -1171,7 +1224,7 @@ router.post('/assessments', authenticate, async (req: AuthRequest, res) => {
             const [bankRow] = await tx
               .insert(questionBankItems)
               .values({
-                subjectId: Number(subjectId),
+                subjectId: validSubjectId,
                 classLevel: String(targetClass).trim(),
                 topic: q.topic || 'General',
                 difficulty: q.difficulty || 'Medium',
