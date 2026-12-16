@@ -20,6 +20,7 @@ import {
 import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
 import { authenticate, AuthRequest } from '../middleware/auth.ts';
 import { getGeminiClient } from '../lib/gemini.ts';
+import { supabase } from '../supabaseConfig.ts';
 
 function extractDbErrorMessage(err: any, fallback: string): string {
   const causeMsg = err?.cause?.message || err?.originalError?.message;
@@ -359,7 +360,26 @@ router.get('/categories', authenticate, async (_req: AuthRequest, res) => {
         await ensureTablesExist(pool);
         rows = await fetchCategoriesSingleQuery();
       } else {
-        throw firstErr;
+        // HTTPS REST fallback if Postgres TCP connection terminated unexpectedly
+        const { data: supaCats, error: supaErr } = await supabase
+          .from('assessment_categories')
+          .select('id, name, slug, description, is_default, school_id, created_by, created_at')
+          .order('id', { ascending: true });
+        if (!supaErr && Array.isArray(supaCats)) {
+          rows = supaCats.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            description: c.description,
+            isDefault: Boolean(c.is_default),
+            schoolId: c.school_id,
+            createdBy: c.created_by,
+            createdAt: c.created_at,
+            assessmentCount: 0,
+          }));
+        } else {
+          throw firstErr;
+        }
       }
     }
     return res.json({ categories: rows });
@@ -441,6 +461,39 @@ router.post('/categories', authenticate, async (req: AuthRequest, res) => {
 
     return res.status(201).json({ category: { ...created, assessmentCount: 0 } });
   } catch (error: any) {
+    // HTTPS REST fallback if Postgres TCP connection terminated
+    try {
+      const cleanName = String(req.body?.name || '').trim();
+      const slug = slugify(cleanName);
+      const createdBy = `${req.appUser?.firstName || ''} ${req.appUser?.lastName || ''}`.trim() || req.appUser?.email || 'Administrator';
+      const { data: inserted, error: supaErr } = await supabase
+        .from('assessment_categories')
+        .insert({
+          name: cleanName,
+          slug,
+          description: req.body?.description ? String(req.body.description).trim() : null,
+          is_default: false,
+          school_id: req.appUser?.schoolId || 1,
+          created_by: createdBy,
+        })
+        .select('id, name, slug, description, is_default, school_id, created_by, created_at')
+        .single();
+      if (!supaErr && inserted) {
+        return res.status(201).json({
+          category: {
+            id: inserted.id,
+            name: inserted.name,
+            slug: inserted.slug,
+            description: inserted.description,
+            isDefault: Boolean(inserted.is_default),
+            schoolId: inserted.school_id,
+            createdBy: inserted.created_by,
+            createdAt: inserted.created_at,
+            assessmentCount: 0,
+          },
+        });
+      }
+    } catch (_) {}
     console.error('POST /categories failed:', error);
     return res.status(500).json({ error: extractDbErrorMessage(error, 'Failed to create category') });
   }
